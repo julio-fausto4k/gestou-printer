@@ -1,0 +1,32 @@
+{
+  "name": "gestou-printer",
+  "version": "1.0.0",
+  "description": "Gestou. Printer — impressão automática de pedidos na térmica (ESC/POS).",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win"
+  },
+  "author": "gestou",
+  "license": "UNLICENSED",
+  "dependencies": {
+    "@thiagoelg/node-printer": "^0.6.2",
+    "electron-updater": "^6.3.9"
+  },
+  "devDependencies": {
+    "electron": "^31.0.0",
+    "electron-builder": "^24.13.3"
+  },
+  "build": {
+    "appId": "online.gestou.printer",
+    "productName": "Gestou Printer",
+    "win": { "target": ["nsis"] },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "GestouPrinter-Setup.${ext}"
+    },
+    "publish": [{ "provider": "github", "owner": "julio-fausto4k", "repo": "gestou-printer" }]
+  }
+}

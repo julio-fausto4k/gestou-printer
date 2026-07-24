@@ -1,0 +1,25 @@
+name: Build & Release (Windows)
+
+# Dispara ao publicar uma tag "v..." (ex.: v1.0.0). Compila o instalador no Windows
+# e publica no GitHub Releases. O botao de download do site aponta pro "latest".
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - run: npm ci
+      - name: Build + publicar no Releases
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: npx electron-builder --win --publish always

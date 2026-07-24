@@ -1,0 +1,189 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Gestou Printer</title>
+  <style>
+    :root { --bg:#0f1115; --card:#171a21; --line:#262b36; --tx:#e8eaed; --dim:#9aa3b2; --acc:#f4551e; --ok:#22c55e; --bad:#ef4444; }
+    * { box-sizing: border-box; }
+    body { margin:0; background:var(--bg); color:var(--tx); font:14px/1.45 "Segoe UI",system-ui,sans-serif; }
+    .wrap { max-width:620px; margin:0 auto; padding:18px; }
+    h1 { font-size:20px; margin:0 0 2px; } h1 b{ color:var(--acc); }
+    .sub { color:var(--dim); font-size:12px; margin-bottom:14px; }
+    .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:14px; }
+    .card h2 { font-size:14px; margin:0 0 10px; }
+    label { display:block; font-size:12px; color:var(--dim); margin:8px 0 4px; }
+    input, select { width:100%; background:#0d0f14; border:1px solid var(--line); color:var(--tx); border-radius:9px; padding:9px 10px; font-size:14px; outline:none; }
+    .row { display:flex; gap:10px; flex-wrap:wrap; } .row > * { flex:1; min-width:120px; }
+    button { background:var(--acc); color:#fff; border:0; border-radius:9px; padding:10px 14px; font-weight:600; font-size:14px; cursor:pointer; }
+    button.ghost { background:#0d0f14; border:1px solid var(--line); color:var(--tx); }
+    button:disabled { opacity:.6; cursor:default; }
+    .status { display:flex; align-items:center; gap:8px; font-size:13px; }
+    .dot { width:10px; height:10px; border-radius:50%; background:var(--bad); } .dot.ok{ background:var(--ok); }
+    .pill { display:inline-block; background:#0d0f14; border:1px dashed var(--acc); border-radius:9px; padding:8px 14px; font-size:22px; letter-spacing:4px; font-weight:800; }
+    .ord { display:flex; align-items:center; justify-content:space-between; border:1px solid var(--line); border-radius:10px; padding:9px 11px; margin-top:8px; }
+    .ord small { color:var(--dim); }
+    .muted { color:var(--dim); font-size:12px; }
+    .switch { display:flex; align-items:center; gap:8px; }
+    .hidden { display:none; }
+    .ok-txt { color:var(--ok); } .bad-txt { color:var(--bad); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>gestou<b>.</b> printer</h1>
+    <div class="sub">Impressão automática dos pedidos direto na sua impressora térmica.</div>
+
+    <div class="card">
+      <div class="status"><span id="dot" class="dot"></span><span id="statusMsg">carregando…</span></div>
+    </div>
+
+    <!-- Pareamento -->
+    <div class="card" id="pairCard">
+      <h2>1. Parear com a loja</h2>
+      <div id="notPaired">
+        <div class="muted">No painel do gestou → Configurações → Pedidos → <b>Gestou. Printer</b> → gere o código e cole aqui.</div>
+        <label>Código de pareamento</label>
+        <div class="row">
+          <input id="code" placeholder="Ex.: ABC123" maxlength="12" style="text-transform:uppercase" />
+          <button id="pairBtn" style="flex:0 0 auto">Parear</button>
+        </div>
+        <div id="pairErr" class="bad-txt" style="margin-top:8px;font-size:12px"></div>
+      </div>
+      <div id="paired" class="hidden">
+        <div>Conectado à loja: <b id="storeName">—</b></div>
+        <button class="ghost" id="unpairBtn" style="margin-top:10px">Desconectar este computador</button>
+      </div>
+    </div>
+
+    <!-- Impressora -->
+    <div class="card">
+      <h2>2. Impressora</h2>
+      <label>Como está ligada?</label>
+      <select id="mode">
+        <option value="printer">Impressora instalada no Windows (USB)</option>
+        <option value="network">Impressora de rede (IP)</option>
+      </select>
+
+      <div id="printerBox">
+        <label>Escolha a impressora</label>
+        <div class="row">
+          <select id="printerName"></select>
+          <button class="ghost" id="reloadPrinters" style="flex:0 0 auto">↻</button>
+        </div>
+      </div>
+
+      <div id="networkBox" class="hidden">
+        <div class="row">
+          <div><label>IP da impressora</label><input id="ip" placeholder="192.168.0.50" /></div>
+          <div style="flex:0 0 120px"><label>Porta</label><input id="port" value="9100" /></div>
+        </div>
+      </div>
+
+      <div class="row" style="margin-top:6px">
+        <div><label>Largura</label><select id="width"><option value="80">80 mm</option><option value="58">58 mm</option></select></div>
+        <div><label>Cópias por pedido</label><input id="copies" type="number" min="1" max="5" value="1" /></div>
+      </div>
+
+      <label class="switch" style="margin-top:12px"><input type="checkbox" id="auto" style="width:auto" /> Imprimir automaticamente os pedidos novos</label>
+      <div class="muted">Desligado = você imprime manualmente na lista abaixo (as vias que quiser).</div>
+
+      <div class="row" style="margin-top:12px">
+        <button id="saveBtn">Salvar</button>
+        <button class="ghost" id="testBtn">Imprimir teste</button>
+      </div>
+      <div id="cfgMsg" class="muted" style="margin-top:8px"></div>
+    </div>
+
+    <!-- Pedidos (manual) -->
+    <div class="card">
+      <h2>Pedidos recentes</h2>
+      <div class="muted">Clique pra imprimir/reimprimir (usa as cópias configuradas).</div>
+      <div id="orders"></div>
+    </div>
+  </div>
+
+  <script>
+    const $ = (id) => document.getElementById(id);
+    let ORDERS = [];
+
+    function money(c){ return "R$ " + (Number(c||0)/100).toFixed(2).replace(".",","); }
+
+    async function refreshConfig() {
+      const c = await window.gp.getConfig();
+      $("mode").value = c.mode;
+      $("ip").value = c.ip || ""; $("port").value = c.port || 9100;
+      $("width").value = String(c.width || 80); $("copies").value = c.copies || 1;
+      $("auto").checked = !!c.auto;
+      $("notPaired").classList.toggle("hidden", !!c.paired);
+      $("paired").classList.toggle("hidden", !c.paired);
+      $("storeName").textContent = c.storeName || "—";
+      toggleMode();
+      await loadPrinters(c.printerName);
+    }
+    function toggleMode(){
+      const net = $("mode").value === "network";
+      $("networkBox").classList.toggle("hidden", !net);
+      $("printerBox").classList.toggle("hidden", net);
+    }
+    async function loadPrinters(sel){
+      const list = await window.gp.listPrinters();
+      $("printerName").innerHTML = list.length ? list.map(n=>`<option ${n===sel?"selected":""}>${n}</option>`).join("")
+        : `<option value="">(nenhuma impressora encontrada)</option>`;
+    }
+
+    $("mode").onchange = toggleMode;
+    $("reloadPrinters").onclick = () => loadPrinters($("printerName").value);
+
+    $("pairBtn").onclick = async () => {
+      $("pairErr").textContent = "";
+      const code = $("code").value.trim();
+      if (!code) return;
+      $("pairBtn").disabled = true;
+      try { const r = await window.gp.pair(code); $("storeName").textContent = r.store_name; await refreshConfig(); }
+      catch (e) { $("pairErr").textContent = e.message || "Falha ao parear."; }
+      finally { $("pairBtn").disabled = false; }
+    };
+    $("unpairBtn").onclick = async () => {
+      if (!confirm("Desconectar este computador da loja?")) return;
+      await window.gp.unpair(); await refreshConfig();
+    };
+    $("saveBtn").onclick = async () => {
+      await window.gp.saveConfig({
+        mode: $("mode").value, printerName: $("printerName").value, ip: $("ip").value.trim(),
+        port: Number($("port").value) || 9100, width: Number($("width").value), copies: Number($("copies").value) || 1,
+        auto: $("auto").checked,
+      });
+      $("cfgMsg").textContent = "Salvo ✓"; setTimeout(()=>$("cfgMsg").textContent="", 2000);
+    };
+    $("testBtn").onclick = async () => {
+      $("cfgMsg").textContent = "imprimindo teste…";
+      try { await window.gp.testPrint(); $("cfgMsg").textContent = "teste enviado ✓"; }
+      catch (e) { $("cfgMsg").textContent = "erro: " + e.message; }
+    };
+
+    window.gp.onStatus((s) => {
+      $("dot").classList.toggle("ok", !!s.ok);
+      $("statusMsg").textContent = s.msg;
+      $("statusMsg").className = s.ok ? "ok-txt" : "bad-txt";
+    });
+    window.gp.onOrders((orders) => {
+      ORDERS = orders || [];
+      $("orders").innerHTML = ORDERS.length ? "" : `<div class="muted" style="margin-top:8px">Nenhum pedido recente.</div>`;
+      for (const o of ORDERS) {
+        const div = document.createElement("div");
+        div.className = "ord";
+        div.innerHTML = `<div><b>${o.code}</b> · ${o.customer_name||""} <small>${o.channel==="ONLINE_PICKUP"?"retirada":"entrega"} · ${money(o.total_cents)}</small></div>`;
+        const btn = document.createElement("button");
+        btn.className = "ghost"; btn.textContent = "Imprimir";
+        btn.onclick = async () => { btn.disabled=true; btn.textContent="…"; try{ await window.gp.printOrder(o); btn.textContent="✓"; }catch(e){ btn.textContent="erro"; } setTimeout(()=>{btn.disabled=false;btn.textContent="Imprimir";},1500); };
+        div.appendChild(btn);
+        $("orders").appendChild(div);
+      }
+    });
+
+    refreshConfig();
+  </script>
+</body>
+</html>
