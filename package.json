@@ -1,6 +1,6 @@
 {
   "name": "gestou-printer",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Gestou. Printer — impressão automática de pedidos na térmica (ESC/POS).",
   "main": "main.js",
   "scripts": {
@@ -10,8 +10,10 @@
   "author": "gestou",
   "license": "UNLICENSED",
   "dependencies": {
-    "@thiagoelg/node-printer": "^0.6.2",
     "electron-updater": "^6.3.9"
+  },
+  "optionalDependencies": {
+    "@thiagoelg/node-printer": "^0.6.2"
   },
   "devDependencies": {
     "electron": "^31.0.0",
