@@ -50,21 +50,16 @@ function printHtmlSilent(html, deviceName, widthMm) {
     let done = false;
     const finish = (fn, arg) => { if (done) return; done = true; try { w.destroy(); } catch { /* */ } fn(arg); };
     w.webContents.once("did-fail-load", () => finish(reject, new Error("falha ao preparar a comanda")));
-    w.webContents.once("did-finish-load", async () => {
-      try {
-        // mede a altura real do conteúdo e imprime numa página do tamanho EXATO da comanda
-        // (largura imprimível + altura do conteúdo) — evita página em branco / conteúdo fora da área
-        const px = await w.webContents.executeJavaScript("document.body.scrollHeight");
-        const MICRON = 25400 / 96; // 1px CSS (96dpi) em microns
-        const width = Math.round((widthMm || 72) * 1000);
-        const height = Math.max(Math.round((Number(px) + 6) * MICRON), 20000);
+    w.webContents.once("did-finish-load", () => {
+      // NÃO forçar pageSize: o driver da térmica (POS58/GDI) ignora tamanho customizado e
+      // manda uma página minúscula. Sem pageSize, o Electron usa o PAPEL PADRÃO da impressora
+      // (o rolo) — o mesmo caminho da "página de teste" do Windows, que sai perfeita.
+      setTimeout(() => {
         w.webContents.print(
-          { silent: true, deviceName: deviceName || undefined, margins: { marginType: "none" }, printBackground: true, pageSize: { width, height } },
+          { silent: true, deviceName: deviceName || undefined, margins: { marginType: "none" }, printBackground: true },
           (ok, err) => finish(ok ? resolve : reject, ok ? undefined : new Error(err || "impressão não concluída pelo Windows")),
         );
-      } catch (e) {
-        finish(reject, e);
-      }
+      }, 250); // pequena espera pra garantir layout/fontes
     });
     w.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
   });
