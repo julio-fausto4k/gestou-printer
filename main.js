@@ -71,7 +71,7 @@ async function doPrint(order, cfg) {
     if (cfg.mode === "network") {
       await escpos.sendNetwork(escpos.buildReceipt(order, { width: cfg.width, storeName: cfg.storeName }), cfg.ip, cfg.port);
     } else {
-      await printHtmlSilent(escpos.buildReceiptHtml(order, { width: cfg.width, storeName: cfg.storeName }), cfg.printerName, escpos.printableMm(cfg.width));
+      await printHtmlSilent(escpos.buildReceiptHtml(order, { width: cfg.width, storeName: cfg.storeName, offsetMm: cfg.offsetMm }), cfg.printerName, escpos.printableMm(cfg.width));
     }
   }
 }
@@ -135,7 +135,7 @@ ipcMain.handle("get-config", () => {
   return { ...c, token: c.token ? "•••" : null, paired: !!c.token, version: app.getVersion() }; // não expõe o token cru
 });
 ipcMain.handle("save-config", (_e, patch) => {
-  const allowed = ["mode", "printerName", "ip", "port", "width", "copies", "auto", "apiUrl"];
+  const allowed = ["mode", "printerName", "ip", "port", "width", "offsetMm", "copies", "auto", "apiUrl"];
   const clean = {};
   for (const k of allowed) if (k in patch) clean[k] = patch[k];
   const c = store.save(clean);

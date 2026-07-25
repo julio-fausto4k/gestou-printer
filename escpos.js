@@ -105,8 +105,9 @@ function esc(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&
 // largura IMPRIMÍVEL (não a do papel): 58mm de papel = ~48mm imprimíveis; 80mm = ~72mm
 function printableMm(width) { return width === 58 ? 48 : 72; }
 
-function buildReceiptHtml(order, { width = 80, storeName = "" } = {}) {
+function buildReceiptHtml(order, { width = 80, storeName = "", offsetMm = 0 } = {}) {
   const mm = printableMm(width);
+  const off = Number(offsetMm) || 0; // negativo = empurra p/ esquerda
   const takeout = order.channel === "ONLINE_PICKUP";
   let dt = "";
   try { dt = new Date(order.created_at).toLocaleString("pt-BR"); } catch { /* ignore */ }
@@ -137,7 +138,7 @@ function buildReceiptHtml(order, { width = 80, storeName = "" } = {}) {
     @page { margin: 0; }
     * { box-sizing: border-box; }
     html, body { width: ${mm}mm; margin: 0; padding: 0; }
-    body { padding: 1mm 1mm 4mm; font-family: 'Courier New', monospace; font-size: 12px; line-height: 1.35; color: #000; }
+    body { margin-left: ${off}mm; padding: 1mm 1mm 4mm; font-family: 'Courier New', monospace; font-size: 12px; line-height: 1.35; color: #000; }
     .c { text-align: center; } .b { font-weight: bold; } .big { font-size: 17px; font-weight: bold; }
     .line { border-top: 1px dashed #000; margin: 5px 0; }
     .row, .tot { display: flex; justify-content: space-between; gap: 6px; }

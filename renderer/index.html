@@ -85,7 +85,9 @@
       <div class="row" style="margin-top:6px">
         <div><label>Largura</label><select id="width"><option value="80">80 mm</option><option value="58">58 mm</option></select></div>
         <div><label>Cópias por pedido</label><input id="copies" type="number" min="1" max="5" value="1" /></div>
+        <div><label>Ajuste horizontal (mm)</label><input id="offsetMm" type="number" step="1" value="0" /></div>
       </div>
+      <div class="muted">Se a impressão sair deslocada pra direita (metade em branco à esquerda), coloque um valor <b>negativo</b> aqui (ex.: -8) e clique em Imprimir teste até encaixar.</div>
 
       <label class="switch" style="margin-top:12px"><input type="checkbox" id="auto" style="width:auto" /> Imprimir automaticamente os pedidos novos</label>
       <div class="muted">Desligado = você imprime manualmente na lista abaixo (as vias que quiser).</div>
@@ -117,6 +119,7 @@
       $("mode").value = c.mode;
       $("ip").value = c.ip || ""; $("port").value = c.port || 9100;
       $("width").value = String(c.width || 80); $("copies").value = c.copies || 1;
+      $("offsetMm").value = c.offsetMm || 0;
       $("auto").checked = !!c.auto;
       $("notPaired").classList.toggle("hidden", !!c.paired);
       $("paired").classList.toggle("hidden", !c.paired);
@@ -155,6 +158,7 @@
       await window.gp.saveConfig({
         mode: $("mode").value, printerName: $("printerName").value, ip: $("ip").value.trim(),
         port: Number($("port").value) || 9100, width: Number($("width").value), copies: Number($("copies").value) || 1,
+        offsetMm: Number($("offsetMm").value) || 0,
         auto: $("auto").checked,
       });
       $("cfgMsg").textContent = "Salvo ✓"; setTimeout(()=>$("cfgMsg").textContent="", 2000);

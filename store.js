@@ -16,6 +16,7 @@ const DEFAULTS = {
   ip: "",                // quando mode=network
   port: 9100,
   width: 80,             // 58 | 80 (mm)
+  offsetMm: 0,           // ajuste horizontal do conteúdo (negativo = esquerda) p/ compensar driver
   copies: 1,
   auto: true,            // imprime sozinho os novos pedidos
   lastPrintedId: 0,      // maior id já impresso (dedup do modo automático)
