@@ -33,7 +33,7 @@
 </head>
 <body>
   <div class="wrap">
-    <h1>gestou<b>.</b> printer</h1>
+    <h1>gestou<b>.</b> printer <span id="ver" style="font-size:13px;color:var(--dim);font-weight:600"></span></h1>
     <div class="sub">Impressão automática dos pedidos direto na sua impressora térmica.</div>
 
     <div class="card">
@@ -113,6 +113,7 @@
 
     async function refreshConfig() {
       const c = await window.gp.getConfig();
+      if (c.version) $("ver").textContent = "v" + c.version;
       $("mode").value = c.mode;
       $("ip").value = c.ip || ""; $("port").value = c.port || 9100;
       $("width").value = String(c.width || 80); $("copies").value = c.copies || 1;

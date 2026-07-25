@@ -127,7 +127,7 @@ function startPolling() {
 // ---------- IPC ----------
 ipcMain.handle("get-config", () => {
   const c = store.load();
-  return { ...c, token: c.token ? "•••" : null, paired: !!c.token }; // não expõe o token cru
+  return { ...c, token: c.token ? "•••" : null, paired: !!c.token, version: app.getVersion() }; // não expõe o token cru
 });
 ipcMain.handle("save-config", (_e, patch) => {
   const allowed = ["mode", "printerName", "ip", "port", "width", "copies", "auto", "apiUrl"];
