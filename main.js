@@ -44,18 +44,28 @@ function createTray() {
 // Impressora instalada no Windows (ex.: POS58 com driver GDI): renderiza a comanda em
 // HTML e imprime SILENCIOSO pelo driver (mesmo caminho da "pagina de teste" do Windows,
 // mas sem diálogo). RAW ESC/POS não funciona nesses drivers.
-function printHtmlSilent(html, deviceName) {
+function printHtmlSilent(html, deviceName, widthMm) {
   return new Promise((resolve, reject) => {
     const w = new BrowserWindow({ show: false, webPreferences: { offscreen: false } });
     let done = false;
-    const fail = (msg) => { if (done) return; done = true; try { w.destroy(); } catch { /* */ } reject(new Error(msg)); };
-    w.webContents.once("did-finish-load", () => {
-      w.webContents.print(
-        { silent: true, deviceName: deviceName || undefined, margins: { marginType: "none" }, printBackground: false },
-        (ok, err) => { if (done) return; done = true; try { w.destroy(); } catch { /* */ } ok ? resolve() : reject(new Error(err || "impressão não concluída pelo Windows")); },
-      );
+    const finish = (fn, arg) => { if (done) return; done = true; try { w.destroy(); } catch { /* */ } fn(arg); };
+    w.webContents.once("did-fail-load", () => finish(reject, new Error("falha ao preparar a comanda")));
+    w.webContents.once("did-finish-load", async () => {
+      try {
+        // mede a altura real do conteúdo e imprime numa página do tamanho EXATO da comanda
+        // (largura imprimível + altura do conteúdo) — evita página em branco / conteúdo fora da área
+        const px = await w.webContents.executeJavaScript("document.body.scrollHeight");
+        const MICRON = 25400 / 96; // 1px CSS (96dpi) em microns
+        const width = Math.round((widthMm || 72) * 1000);
+        const height = Math.max(Math.round((Number(px) + 6) * MICRON), 20000);
+        w.webContents.print(
+          { silent: true, deviceName: deviceName || undefined, margins: { marginType: "none" }, printBackground: true, pageSize: { width, height } },
+          (ok, err) => finish(ok ? resolve : reject, ok ? undefined : new Error(err || "impressão não concluída pelo Windows")),
+        );
+      } catch (e) {
+        finish(reject, e);
+      }
     });
-    w.webContents.once("did-fail-load", () => fail("falha ao preparar a comanda"));
     w.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
   });
 }
@@ -66,7 +76,7 @@ async function doPrint(order, cfg) {
     if (cfg.mode === "network") {
       await escpos.sendNetwork(escpos.buildReceipt(order, { width: cfg.width, storeName: cfg.storeName }), cfg.ip, cfg.port);
     } else {
-      await printHtmlSilent(escpos.buildReceiptHtml(order, { width: cfg.width, storeName: cfg.storeName }), cfg.printerName);
+      await printHtmlSilent(escpos.buildReceiptHtml(order, { width: cfg.width, storeName: cfg.storeName }), cfg.printerName, escpos.printableMm(cfg.width));
     }
   }
 }
