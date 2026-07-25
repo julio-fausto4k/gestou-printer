@@ -1,5 +1,9 @@
 // Geração e envio de comanda em ESC/POS (direto na térmica), sem diálogo do sistema.
 const net = require("net");
+const fs = require("fs");
+const os = require("os");
+const path = require("path");
+const { execFile } = require("child_process");
 
 const ESC = 0x1b, GS = 0x1d;
 const INIT = [ESC, 0x40];
@@ -104,23 +108,64 @@ function sendNetwork(buffer, ip, port = 9100) {
   });
 }
 
-function sendPrinter(buffer, printerName) {
-  const printer = require("@thiagoelg/node-printer");
-  return new Promise((resolve, reject) => {
-    printer.printDirect({
-      data: buffer, printer: printerName, type: "RAW",
-      success: () => resolve(), error: (e) => reject(e),
-    });
+// Lista as impressoras instaladas no Windows via PowerShell (sem módulo nativo).
+function listPrinters() {
+  return new Promise((resolve) => {
+    execFile(
+      "powershell",
+      ["-NoProfile", "-NonInteractive", "-Command", "Get-Printer | Select-Object -ExpandProperty Name"],
+      { windowsHide: true, timeout: 8000 },
+      (err, stdout) => {
+        if (err || !stdout) return resolve([]);
+        resolve(stdout.split(/\r?\n/).map((s) => s.trim()).filter(Boolean));
+      },
+    );
   });
 }
 
-function listPrinters() {
-  try {
-    const printer = require("@thiagoelg/node-printer");
-    return printer.getPrinters().map((p) => p.name);
-  } catch (e) {
-    return [];
-  }
+// P/Invoke winspool: manda os bytes ESC/POS em RAW pra impressora instalada (USB ou rede).
+const _PS_RAW = `param([string]$printer,[string]$path)
+$ErrorActionPreference='Stop'
+Add-Type @"
+using System; using System.Runtime.InteropServices;
+public class GestouRaw {
+ [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] public struct DI { [MarshalAs(UnmanagedType.LPWStr)] public string n; [MarshalAs(UnmanagedType.LPWStr)] public string o; [MarshalAs(UnmanagedType.LPWStr)] public string t; }
+ [DllImport("winspool.drv",CharSet=CharSet.Unicode,SetLastError=true)] public static extern bool OpenPrinter(string s,out IntPtr h,IntPtr p);
+ [DllImport("winspool.drv",SetLastError=true)] public static extern bool ClosePrinter(IntPtr h);
+ [DllImport("winspool.drv",SetLastError=true)] public static extern bool StartDocPrinter(IntPtr h,int l,ref DI d);
+ [DllImport("winspool.drv",SetLastError=true)] public static extern bool EndDocPrinter(IntPtr h);
+ [DllImport("winspool.drv",SetLastError=true)] public static extern bool StartPagePrinter(IntPtr h);
+ [DllImport("winspool.drv",SetLastError=true)] public static extern bool EndPagePrinter(IntPtr h);
+ [DllImport("winspool.drv",SetLastError=true)] public static extern bool WritePrinter(IntPtr h,byte[] b,int c,out int w);
+ public static void Send(string pr,byte[] by){ IntPtr h; if(!OpenPrinter(pr,out h,IntPtr.Zero)) throw new Exception("Nao consegui abrir a impressora: "+pr); var d=new DI(); d.n="Gestou"; d.t="RAW"; StartDocPrinter(h,1,ref d); StartPagePrinter(h); int w; WritePrinter(h,by,by.Length,out w); EndPagePrinter(h); EndDocPrinter(h); ClosePrinter(h); }
+}
+"@
+[GestouRaw]::Send($printer,[IO.File]::ReadAllBytes($path))`;
+
+function sendPrinter(buffer, printerName) {
+  return new Promise((resolve, reject) => {
+    if (!printerName) return reject(new Error("Nenhuma impressora selecionada."));
+    const stamp = Date.now() + "-" + Math.floor(Math.random() * 1e6);
+    const bin = path.join(os.tmpdir(), `gestou-${stamp}.bin`);
+    const ps1 = path.join(os.tmpdir(), `gestou-${stamp}.ps1`);
+    try {
+      fs.writeFileSync(bin, buffer);
+      fs.writeFileSync(ps1, _PS_RAW, "utf8");
+    } catch (e) {
+      return reject(e);
+    }
+    execFile(
+      "powershell",
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps1, printerName, bin],
+      { windowsHide: true, timeout: 15000 },
+      (err, _stdout, stderr) => {
+        try { fs.unlinkSync(bin); } catch { /* ignore */ }
+        try { fs.unlinkSync(ps1); } catch { /* ignore */ }
+        if (err) return reject(new Error((stderr || err.message || "falha na impressão").toString().trim().slice(0, 200)));
+        resolve();
+      },
+    );
+  });
 }
 
 async function printOrder(order, cfg) {
