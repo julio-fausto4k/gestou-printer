@@ -15,6 +15,7 @@ function createWindow() {
   win = new BrowserWindow({
     width: 720, height: 760, minWidth: 560, minHeight: 560,
     title: "Gestou Printer",
+    icon: path.join(__dirname, "assets", "icon.png"),
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false },
   });
   win.setMenuBarVisibility(false);
@@ -26,7 +27,9 @@ function createWindow() {
 
 function createTray() {
   try {
-    tray = new Tray(nativeImage.createEmpty());
+    let icon = nativeImage.createFromPath(path.join(__dirname, "assets", "tray.png"));
+    if (icon.isEmpty()) icon = nativeImage.createFromPath(path.join(__dirname, "assets", "icon.png"));
+    tray = new Tray(icon.isEmpty() ? nativeImage.createEmpty() : icon);
     tray.setToolTip("Gestou Printer");
     tray.setContextMenu(Menu.buildFromTemplate([
       { label: "Abrir", click: () => win && win.show() },
