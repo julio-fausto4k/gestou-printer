@@ -90,6 +90,15 @@ async function api(pathname, { method = "GET", body, token } = {}) {
 }
 
 // ---------- loop de impressão ----------
+function markPrinted(id) {
+  if (!id) return;
+  const c = store.load();
+  const ids = (c.printedIds || []).filter((x) => x !== id);
+  ids.push(id);
+  while (ids.length > 500) ids.shift();
+  store.save({ printedIds: ids });
+}
+
 async function poll() {
   const cfg = store.load();
   if (!cfg.token) { lastStatus = { ok: false, msg: "não pareado" }; pushStatus(); return; }
@@ -97,17 +106,31 @@ async function poll() {
     const data = await api("/print/pending?after_id=0&limit=30");
     if (data.store_name && data.store_name !== cfg.storeName) store.save({ storeName: data.store_name });
     const orders = (data.orders || []).slice().sort((a, b) => a.id - b.id); // asc
-    const novos = orders.filter((o) => o.id > (store.load().lastPrintedId || 0));
-    if (cfg.auto) {
-      for (const o of novos) {
-        try {
-          await doPrint(o, store.load());
-          store.save({ lastPrintedId: Math.max(store.load().lastPrintedId || 0, o.id) });
-        } catch (e) {
-          lastStatus = { ok: false, msg: "erro ao imprimir: " + e.message };
-          pushStatus();
-          return; // para; tenta de novo no próximo ciclo (não pula pedido)
-        }
+
+    // 1º ciclo desta instalação/pareamento: marca o histórico como já impresso —
+    // pedido antigo (ou já aceito antes do update) não sai de novo; só fica em aberto
+    // o que ainda está aguardando aceite (PLACED).
+    let c = store.load();
+    if (!c.printedSeeded) {
+      const hist = orders.filter((o) => o.status !== "PLACED" || o.id <= (c.lastPrintedId || 0)).map((o) => o.id);
+      c = store.save({ printedIds: [...new Set([...(c.printedIds || []), ...hist])], printedSeeded: true });
+    }
+
+    const printed = new Set(c.printedIds || []);
+    const mode = c.autoMode || "accepted";
+    // "accepted": imprime quando o pedido SAI de Recebidos (a loja aceitou) — inclui
+    // pedidos de balcão/PDV que já nascem confirmados. "arrival": imprime na chegada.
+    const fila = mode === "off"
+      ? []
+      : orders.filter((o) => !printed.has(o.id) && (mode === "arrival" || o.status !== "PLACED"));
+    for (const o of fila) {
+      try {
+        await doPrint(o, store.load());
+        markPrinted(o.id);
+      } catch (e) {
+        lastStatus = { ok: false, msg: "erro ao imprimir: " + e.message };
+        pushStatus();
+        return; // para; tenta de novo no próximo ciclo (não pula pedido)
       }
     }
     lastStatus = { ok: true, msg: `conectado · ${data.store_name || ""}` };
@@ -135,32 +158,30 @@ ipcMain.handle("get-config", () => {
   return { ...c, token: c.token ? "•••" : null, paired: !!c.token, version: app.getVersion() }; // não expõe o token cru
 });
 ipcMain.handle("save-config", (_e, patch) => {
-  const allowed = ["mode", "printerName", "ip", "port", "width", "offsetMm", "copies", "auto", "apiUrl"];
+  const allowed = ["mode", "printerName", "ip", "port", "width", "offsetMm", "copies", "autoMode", "apiUrl"];
   const clean = {};
   for (const k of allowed) if (k in patch) clean[k] = patch[k];
+  if (clean.autoMode && !["accepted", "arrival", "off"].includes(clean.autoMode)) delete clean.autoMode;
   const c = store.save(clean);
   return { ok: true, config: { ...c, token: c.token ? "•••" : null, paired: !!c.token } };
 });
 ipcMain.handle("list-printers", () => escpos.listPrinters());
 ipcMain.handle("pair", async (_e, code) => {
   const data = await api("/print/claim", { method: "POST", body: { code: String(code).trim().toUpperCase(), name: os.hostname() } });
-  // ao parear, pula o histórico: só imprime pedidos que chegarem daqui pra frente
-  store.save({ token: data.token, storeName: data.store_name });
-  try {
-    const pend = await api("/print/pending?after_id=0&limit=1", { token: data.token });
-    const maxId = (pend.orders || []).reduce((m, o) => Math.max(m, o.id), 0);
-    store.save({ lastPrintedId: maxId });
-  } catch { /* sem pedidos ainda */ }
+  // ao parear, zera o controle: o 1º ciclo do poll marca o histórico como já impresso
+  // e só sai comanda de pedido daqui pra frente
+  store.save({ token: data.token, storeName: data.store_name, printedIds: [], printedSeeded: false, lastPrintedId: 0 });
   startPolling();
   return { ok: true, store_name: data.store_name };
 });
-ipcMain.handle("unpair", () => { store.save({ token: null, storeName: null, lastPrintedId: 0 }); return { ok: true }; });
+ipcMain.handle("unpair", () => { store.save({ token: null, storeName: null, printedIds: [], printedSeeded: false, lastPrintedId: 0 }); return { ok: true }; });
 ipcMain.handle("test-print", async () => {
   await doPrint(SAMPLE, store.load());
   return { ok: true };
 });
 ipcMain.handle("print-order", async (_e, order, copies) => {
   await doPrint(order, { ...store.load(), copies: copies || store.load().copies });
+  markPrinted(order.id); // impresso na mão não sai de novo quando o pedido for aceito
   return { ok: true };
 });
 

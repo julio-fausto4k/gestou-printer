@@ -89,8 +89,13 @@
       </div>
       <div class="muted">Se a impressão sair deslocada pra direita (metade em branco à esquerda), coloque um valor <b>negativo</b> aqui (ex.: -8) e clique em Imprimir teste até encaixar.</div>
 
-      <label class="switch" style="margin-top:12px"><input type="checkbox" id="auto" style="width:auto" /> Imprimir automaticamente os pedidos novos</label>
-      <div class="muted">Desligado = você imprime manualmente na lista abaixo (as vias que quiser).</div>
+      <label style="margin-top:12px">Impressão automática</label>
+      <select id="autoMode">
+        <option value="accepted">Quando o pedido for aceito (recomendado)</option>
+        <option value="arrival">Assim que o pedido chegar (antes de aceitar)</option>
+        <option value="off">Nunca — só manual, na lista abaixo</option>
+      </select>
+      <div class="muted">No modo recomendado, a comanda sai sozinha (com as cópias configuradas) assim que você aceita o pedido no painel do gestou.</div>
 
       <div class="row" style="margin-top:12px">
         <button id="saveBtn">Salvar</button>
@@ -120,7 +125,7 @@
       $("ip").value = c.ip || ""; $("port").value = c.port || 9100;
       $("width").value = String(c.width || 80); $("copies").value = c.copies || 1;
       $("offsetMm").value = c.offsetMm || 0;
-      $("auto").checked = !!c.auto;
+      $("autoMode").value = c.autoMode || "accepted";
       $("notPaired").classList.toggle("hidden", !!c.paired);
       $("paired").classList.toggle("hidden", !c.paired);
       $("storeName").textContent = c.storeName || "—";
@@ -159,7 +164,7 @@
         mode: $("mode").value, printerName: $("printerName").value, ip: $("ip").value.trim(),
         port: Number($("port").value) || 9100, width: Number($("width").value), copies: Number($("copies").value) || 1,
         offsetMm: Number($("offsetMm").value) || 0,
-        auto: $("auto").checked,
+        autoMode: $("autoMode").value,
       });
       $("cfgMsg").textContent = "Salvo ✓"; setTimeout(()=>$("cfgMsg").textContent="", 2000);
     };
