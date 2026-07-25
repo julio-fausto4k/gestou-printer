@@ -40,6 +40,37 @@ function createTray() {
   } catch { /* bandeja é opcional */ }
 }
 
+// ---------- impressão ----------
+// Impressora instalada no Windows (ex.: POS58 com driver GDI): renderiza a comanda em
+// HTML e imprime SILENCIOSO pelo driver (mesmo caminho da "pagina de teste" do Windows,
+// mas sem diálogo). RAW ESC/POS não funciona nesses drivers.
+function printHtmlSilent(html, deviceName) {
+  return new Promise((resolve, reject) => {
+    const w = new BrowserWindow({ show: false, webPreferences: { offscreen: false } });
+    let done = false;
+    const fail = (msg) => { if (done) return; done = true; try { w.destroy(); } catch { /* */ } reject(new Error(msg)); };
+    w.webContents.once("did-finish-load", () => {
+      w.webContents.print(
+        { silent: true, deviceName: deviceName || undefined, margins: { marginType: "none" }, printBackground: false },
+        (ok, err) => { if (done) return; done = true; try { w.destroy(); } catch { /* */ } ok ? resolve() : reject(new Error(err || "impressão não concluída pelo Windows")); },
+      );
+    });
+    w.webContents.once("did-fail-load", () => fail("falha ao preparar a comanda"));
+    w.loadURL("data:text/html;charset=utf-8," + encodeURIComponent(html));
+  });
+}
+
+async function doPrint(order, cfg) {
+  const copies = Math.max(1, Math.min(5, cfg.copies || 1));
+  for (let i = 0; i < copies; i++) {
+    if (cfg.mode === "network") {
+      await escpos.sendNetwork(escpos.buildReceipt(order, { width: cfg.width, storeName: cfg.storeName }), cfg.ip, cfg.port);
+    } else {
+      await printHtmlSilent(escpos.buildReceiptHtml(order, { width: cfg.width, storeName: cfg.storeName }), cfg.printerName);
+    }
+  }
+}
+
 // ---------- API ----------
 async function api(pathname, { method = "GET", body, token } = {}) {
   const cfg = store.load();
@@ -65,7 +96,7 @@ async function poll() {
     if (cfg.auto) {
       for (const o of novos) {
         try {
-          await escpos.printOrder(o, store.load());
+          await doPrint(o, store.load());
           store.save({ lastPrintedId: Math.max(store.load().lastPrintedId || 0, o.id) });
         } catch (e) {
           lastStatus = { ok: false, msg: "erro ao imprimir: " + e.message };
@@ -120,11 +151,11 @@ ipcMain.handle("pair", async (_e, code) => {
 });
 ipcMain.handle("unpair", () => { store.save({ token: null, storeName: null, lastPrintedId: 0 }); return { ok: true }; });
 ipcMain.handle("test-print", async () => {
-  await escpos.printOrder(SAMPLE, store.load());
+  await doPrint(SAMPLE, store.load());
   return { ok: true };
 });
 ipcMain.handle("print-order", async (_e, order, copies) => {
-  await escpos.printOrder(order, { ...store.load(), copies: copies || store.load().copies });
+  await doPrint(order, { ...store.load(), copies: copies || store.load().copies });
   return { ok: true };
 });
 

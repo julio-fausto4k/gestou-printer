@@ -99,6 +99,68 @@ function buildReceipt(order, { width = 80, storeName = "" } = {}) {
   return d.toBuffer();
 }
 
+// ---- HTML da comanda (pra impressora instalada no Windows: impressão silenciosa via driver/GDID) ----
+function esc(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
+
+function buildReceiptHtml(order, { width = 80, storeName = "" } = {}) {
+  const mm = width === 58 ? 56 : 78;
+  const takeout = order.channel === "ONLINE_PICKUP";
+  let dt = "";
+  try { dt = new Date(order.created_at).toLocaleString("pt-BR"); } catch { /* ignore */ }
+
+  const items = (order.items || []).map((it) => {
+    const opts = (it.options || []).map((o) => `<div class="opt">+ ${esc(o.option_name)}</div>`).join("");
+    const notes = it.notes ? `<div class="opt">obs: ${esc(it.notes)}</div>` : "";
+    return `<div class="row"><span>${it.qty}x ${esc(it.product_name)}</span><span>${brl(it.total_cents)}</span></div>${opts}${notes}`;
+  }).join("");
+
+  const addr = (!takeout && order.address)
+    ? `<div class="line"></div><div>${esc(order.address.street || "")}, ${esc(order.address.number || "")}${order.address.complement ? " - " + esc(order.address.complement) : ""}</div>${order.address.neighborhood ? `<div>${esc(order.address.neighborhood)}</div>` : ""}${order.address.reference ? `<div>Ref: ${esc(order.address.reference)}</div>` : ""}`
+    : "";
+
+  const totalRow = (lbl, v, cls = "") => `<div class="tot ${cls}"><span>${lbl}</span><span>${v}</span></div>`;
+  let totals = "";
+  if (order.subtotal_cents != null) totals += totalRow("Subtotal", brl(order.subtotal_cents));
+  if (order.delivery_fee_cents) totals += totalRow("Entrega", brl(order.delivery_fee_cents));
+  if (order.service_fee_cents) totals += totalRow("Servico", brl(order.service_fee_cents));
+  if (order.discount_cents) totals += totalRow("Desconto", "-" + brl(order.discount_cents));
+  totals += totalRow("TOTAL", brl(order.total_cents), "b");
+
+  const pay = order.payment_status === "PAID" ? "PAGO ONLINE"
+    : order.pod_method ? `PAGA NA ${takeout ? "RETIRADA" : "ENTREGA"}: ${esc(order.pod_method).toUpperCase()}` : "";
+  const change = order.pod_method === "cash" && order.change_for_cents ? `<div>Troco para ${brl(order.change_for_cents)}</div>` : "";
+
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+    @page { size: ${mm}mm auto; margin: 0; }
+    * { box-sizing: border-box; }
+    html, body { width: ${mm}mm; margin: 0; padding: 0; }
+    body { padding: 2mm 2mm 6mm; font-family: 'Courier New', monospace; font-size: 12px; line-height: 1.35; color: #000; }
+    .c { text-align: center; } .b { font-weight: bold; } .big { font-size: 17px; font-weight: bold; }
+    .line { border-top: 1px dashed #000; margin: 5px 0; }
+    .row, .tot { display: flex; justify-content: space-between; gap: 6px; }
+    .opt { padding-left: 10px; font-size: 11px; }
+    .foot { text-align: center; margin-top: 8px; font-size: 11px; }
+  </style></head><body>
+    <div class="c big">${esc(storeName || order.store_name || "Pedido")}</div>
+    <div class="c b">PEDIDO ${esc(order.code || "")}</div>
+    ${dt ? `<div class="c">${esc(dt)}</div>` : ""}
+    <div class="line"></div>
+    <div class="b">${takeout ? "RETIRADA NA LOJA" : "ENTREGA"}</div>
+    ${order.customer_name ? `<div>${esc(order.customer_name)}</div>` : ""}
+    ${order.customer_phone ? `<div>${esc(order.customer_phone)}</div>` : ""}
+    ${addr}
+    <div class="line"></div>
+    ${items}
+    <div class="line"></div>
+    ${totals}
+    ${pay ? `<div style="margin-top:4px">${pay}</div>` : ""}
+    ${change}
+    ${order.receipt_cpf ? `<div>CPF na nota: ${esc(order.receipt_cpf)}</div>` : ""}
+    ${order.notes ? `<div class="line"></div><div>Obs.: ${esc(order.notes)}</div>` : ""}
+    <div class="foot">gestou. cardapio</div>
+  </body></html>`;
+}
+
 function sendNetwork(buffer, ip, port = 9100) {
   return new Promise((resolve, reject) => {
     const sock = net.connect({ host: ip, port: Number(port) || 9100 }, () => sock.write(buffer, () => sock.end()));
@@ -177,4 +239,4 @@ async function printOrder(order, cfg) {
   }
 }
 
-module.exports = { buildReceipt, printOrder, listPrinters, sendNetwork, sendPrinter };
+module.exports = { buildReceipt, buildReceiptHtml, printOrder, listPrinters, sendNetwork, sendPrinter };
