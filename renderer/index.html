@@ -97,6 +97,12 @@
       </select>
       <div class="muted">No modo recomendado, a comanda sai sozinha (com as cópias configuradas) assim que você aceita o pedido no painel do gestou.</div>
 
+      <label class="switch" style="margin-top:12px;color:var(--tx);font-size:13px;cursor:pointer">
+        <input type="checkbox" id="autostart" style="width:auto;accent-color:var(--acc)" />
+        Iniciar junto com o Windows (recomendado)
+      </label>
+      <div class="muted">Quando o computador ligar, o app abre sozinho escondido na bandeja — a impressão automática já fica ativa sem precisar abrir nada.</div>
+
       <div class="row" style="margin-top:12px">
         <button id="saveBtn">Salvar</button>
         <button class="ghost" id="testBtn">Imprimir teste</button>
@@ -126,6 +132,7 @@
       $("width").value = String(c.width || 80); $("copies").value = c.copies || 1;
       $("offsetMm").value = c.offsetMm || 0;
       $("autoMode").value = c.autoMode || "accepted";
+      $("autostart").checked = c.autostart !== false;
       $("notPaired").classList.toggle("hidden", !!c.paired);
       $("paired").classList.toggle("hidden", !c.paired);
       $("storeName").textContent = c.storeName || "—";
@@ -165,6 +172,7 @@
         port: Number($("port").value) || 9100, width: Number($("width").value), copies: Number($("copies").value) || 1,
         offsetMm: Number($("offsetMm").value) || 0,
         autoMode: $("autoMode").value,
+        autostart: $("autostart").checked,
       });
       $("cfgMsg").textContent = "Salvo ✓"; setTimeout(()=>$("cfgMsg").textContent="", 2000);
     };

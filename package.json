@@ -1,6 +1,6 @@
 {
   "name": "gestou-printer",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Gestou. Printer — impressão automática de pedidos na térmica (ESC/POS).",
   "main": "main.js",
   "scripts": {

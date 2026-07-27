@@ -23,6 +23,7 @@ const DEFAULTS = {
   //   "arrival"  = assim que o pedido chega (antes de aceitar)
   //   "off"      = nunca (só manual na lista)
   autoMode: "accepted",
+  autostart: true,       // inicia junto com o Windows (escondido na bandeja)
   printedIds: [],        // ids já impressos (dedup — pedidos não são aceitos em ordem)
   printedSeeded: false,  // 1º ciclo marca o histórico como impresso (não reimprime pedido velho)
   lastPrintedId: 0,      // legado (marca d'água do modo antigo; usado só na migração)

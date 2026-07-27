@@ -11,9 +11,9 @@ let tray = null;
 let pollTimer = null;
 let lastStatus = { ok: true, msg: "iniciando…" };
 
-function createWindow() {
+function createWindow(show = true) {
   win = new BrowserWindow({
-    width: 720, height: 760, minWidth: 560, minHeight: 560,
+    width: 720, height: 760, minWidth: 560, minHeight: 560, show,
     title: "Gestou Printer",
     icon: path.join(__dirname, "assets", "icon.png"),
     webPreferences: { preload: path.join(__dirname, "preload.js"), contextIsolation: true, nodeIntegration: false },
@@ -38,6 +38,16 @@ function createTray() {
     ]));
     tray.on("double-click", () => win && win.show());
   } catch { /* bandeja é opcional */ }
+}
+
+// ---------- autostart ----------
+// Registra o app pra iniciar junto com o Windows (HKCU Run). Com "--hidden" ele
+// nasce direto na bandeja, sem abrir a janela — a impressão automática já fica ativa.
+function applyAutostart(enabled) {
+  if (!app.isPackaged) return; // em dev registraria o electron.exe — pula
+  try {
+    app.setLoginItemSettings({ openAtLogin: !!enabled, args: ["--hidden"] });
+  } catch { /* sem permissão de registro — segue sem autostart */ }
 }
 
 // ---------- impressão ----------
@@ -158,11 +168,13 @@ ipcMain.handle("get-config", () => {
   return { ...c, token: c.token ? "•••" : null, paired: !!c.token, version: app.getVersion() }; // não expõe o token cru
 });
 ipcMain.handle("save-config", (_e, patch) => {
-  const allowed = ["mode", "printerName", "ip", "port", "width", "offsetMm", "copies", "autoMode", "apiUrl"];
+  const allowed = ["mode", "printerName", "ip", "port", "width", "offsetMm", "copies", "autoMode", "apiUrl", "autostart"];
   const clean = {};
   for (const k of allowed) if (k in patch) clean[k] = patch[k];
   if (clean.autoMode && !["accepted", "arrival", "off"].includes(clean.autoMode)) delete clean.autoMode;
+  if ("autostart" in clean) clean.autostart = !!clean.autostart;
   const c = store.save(clean);
+  if ("autostart" in clean) applyAutostart(clean.autostart);
   return { ok: true, config: { ...c, token: c.token ? "•••" : null, paired: !!c.token } };
 });
 ipcMain.handle("list-printers", () => escpos.listPrinters());
@@ -194,16 +206,31 @@ const SAMPLE = {
   payment_status: "PAID",
 };
 
-app.whenReady().then(() => {
-  createWindow();
-  createTray();
-  startPolling();
-  // auto-atualização (baixa do GitHub Releases e instala no próximo reinício)
-  if (autoUpdater) {
-    autoUpdater.autoDownload = true;
-    autoUpdater.checkForUpdatesAndNotify().catch(() => {});
-    setInterval(() => autoUpdater.checkForUpdatesAndNotify().catch(() => {}), 6 * 60 * 60 * 1000);
-  }
-  app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
-});
+const startHidden = process.argv.includes("--hidden"); // vindo do autostart do Windows
+
+// Instância única: se o app já está rodando (ex.: iniciou com o Windows) e o usuário
+// clica no atalho, só traz a janela existente pra frente — não abre duplicado.
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (win && !win.isDestroyed()) { win.show(); win.focus(); }
+  });
+
+  app.whenReady().then(() => {
+    createWindow(!startHidden); // autostart → nasce escondido na bandeja
+    createTray();
+    startPolling();
+    // reaplica o registro de autostart a cada boot — quem atualizou de versão antiga
+    // (sem a config) ganha o padrão ligado sem precisar mexer em nada
+    applyAutostart(store.load().autostart !== false);
+    // auto-atualização (baixa do GitHub Releases e instala no próximo reinício)
+    if (autoUpdater) {
+      autoUpdater.autoDownload = true;
+      autoUpdater.checkForUpdatesAndNotify().catch(() => {});
+      setInterval(() => autoUpdater.checkForUpdatesAndNotify().catch(() => {}), 6 * 60 * 60 * 1000);
+    }
+    app.on("activate", () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); });
+  });
+}
 app.on("window-all-closed", () => { /* mantém rodando na bandeja */ });
