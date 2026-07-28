@@ -1,6 +1,6 @@
 {
   "name": "gestou-printer",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Gestou. Printer — impressão automática de pedidos na térmica (ESC/POS).",
   "main": "main.js",
   "scripts": {
@@ -19,13 +19,24 @@
   "build": {
     "appId": "online.gestou.printer",
     "productName": "Gestou Printer",
-    "win": { "target": ["nsis"] },
+    "win": {
+      "target": [
+        "nsis"
+      ]
+    },
     "nsis": {
       "oneClick": false,
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "artifactName": "GestouPrinter-Setup.${ext}"
     },
-    "publish": [{ "provider": "github", "owner": "julio-fausto4k", "repo": "gestou-printer", "releaseType": "release" }]
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "julio-fausto4k",
+        "repo": "gestou-printer",
+        "releaseType": "release"
+      }
+    ]
   }
 }

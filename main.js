@@ -9,6 +9,8 @@ try { ({ autoUpdater } = require("electron-updater")); } catch { /* dev sem upda
 let win = null;
 let tray = null;
 let pollTimer = null;
+// jobs de reimpressão já impressos nesta sessão (evita repetir se o ack /done falhar)
+const doneJobs = new Set();
 let lastStatus = { ok: true, msg: "iniciando…" };
 
 function createWindow(show = true) {
@@ -124,6 +126,21 @@ async function poll() {
     if (!c.printedSeeded) {
       const hist = orders.filter((o) => o.status !== "PLACED" || o.id <= (c.lastPrintedId || 0)).map((o) => o.id);
       c = store.save({ printedIds: [...new Set([...(c.printedIds || []), ...hist])], printedSeeded: true });
+    }
+
+    // Reimpressões pedidas no PAINEL (botão Imprimir): sempre imprime, independente
+    // do modo automático e do dedupe — o lojista pediu explicitamente. Ack via /done.
+    for (const j of data.jobs || []) {
+      if (!j || !j.order || doneJobs.has(j.job_id)) continue;
+      try {
+        await doPrint(j.order, store.load());
+        doneJobs.add(j.job_id); // não repete nem se o ack falhar (guarda em memória)
+        api(`/print/jobs/${j.job_id}/done`, { method: "POST", body: {} }).catch(() => {});
+      } catch (e) {
+        lastStatus = { ok: false, msg: "erro ao imprimir: " + e.message };
+        pushStatus();
+        return; // tenta de novo no próximo ciclo
+      }
     }
 
     const printed = new Set(c.printedIds || []);
