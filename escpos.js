@@ -54,7 +54,8 @@ class Doc {
   toBuffer() { this.raw(CUT); return Buffer.concat(this.buf.map((b) => (Buffer.isBuffer(b) ? b : Buffer.from(b)))); }
 }
 
-function buildReceipt(order, { width = 80, storeName = "" } = {}) {
+function buildReceipt(order, { width = 80, storeName = "", layout = "full", roleLabel = "" } = {}) {
+  if (layout === "kitchen") return buildKitchenReceipt(order, { width, roleLabel });
   const d = new Doc(width);
   d.raw(ALIGN_C).raw(BOLD_ON).raw(BIG_ON).text(storeName || order.store_name || "Pedido").nl().raw(BIG_OFF).raw(BOLD_OFF);
   d.raw(BOLD_ON).text(`PEDIDO ${order.code || ""}`).nl().raw(BOLD_OFF);
@@ -99,13 +100,46 @@ function buildReceipt(order, { width = 80, storeName = "" } = {}) {
   return d.toBuffer();
 }
 
+// Via de PRODUÇÃO (cozinha/bar): sem preços nem pagamento — só o que a estação
+// precisa pra montar o pedido, em letra grande.
+function buildKitchenReceipt(order, { width = 80, roleLabel = "" } = {}) {
+  const d = new Doc(width);
+  d.raw(ALIGN_C).raw(BOLD_ON).raw(BIG_ON).text(roleLabel || "COZINHA").nl();
+  d.text(`PEDIDO ${order.code || ""}`).nl().raw(BIG_OFF).raw(BOLD_OFF);
+  try { d.text(new Date(order.created_at).toLocaleString("pt-BR")).nl(); } catch { /* ignore */ }
+  d.raw(ALIGN_L).line();
+
+  const takeout = order.channel === "ONLINE_PICKUP";
+  d.raw(BOLD_ON).text(takeout ? "RETIRADA NA LOJA" : "ENTREGA").nl().raw(BOLD_OFF);
+  if (order.customer_name) d.text(order.customer_name).nl();
+  d.line();
+
+  // com fonte dupla (BIG) cabem METADE das colunas — quebra na metade da largura
+  const half = Math.max(10, Math.floor(cols(width) / 2));
+  for (const it of order.items || []) {
+    let line = ascii(`${it.qty}x ${it.product_name}`);
+    d.raw(BOLD_ON).raw(BIG_ON);
+    while (line.length > half) { d.text(line.slice(0, half)).nl(); line = line.slice(half); }
+    if (line) d.text(line).nl();
+    d.raw(BIG_OFF).raw(BOLD_OFF);
+    for (const op of it.options || []) d.wrap(`+ ${op.option_name}`, "  ");
+    if (it.notes) d.raw(BOLD_ON).wrap(`OBS: ${it.notes}`, "  ").raw(BOLD_OFF);
+    d.nl();
+  }
+
+  if (order.notes) { d.line(); d.raw(BOLD_ON).wrap(`OBSERVACAO: ${order.notes}`).raw(BOLD_OFF); }
+  d.nl(1).center("gestou. cardapio").nl(2);
+  return d.toBuffer();
+}
+
 // ---- HTML da comanda (pra impressora instalada no Windows: impressão silenciosa via driver/GDID) ----
 function esc(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
 
 // largura IMPRIMÍVEL (não a do papel): 58mm de papel = ~48mm imprimíveis; 80mm = ~72mm
 function printableMm(width) { return width === 58 ? 48 : 72; }
 
-function buildReceiptHtml(order, { width = 80, storeName = "", offsetMm = 0 } = {}) {
+function buildReceiptHtml(order, { width = 80, storeName = "", offsetMm = 0, layout = "full", roleLabel = "" } = {}) {
+  if (layout === "kitchen") return buildKitchenReceiptHtml(order, { width, offsetMm, roleLabel });
   const mm = printableMm(width);
   const off = Number(offsetMm) || 0; // negativo = empurra p/ esquerda
   const takeout = order.channel === "ONLINE_PICKUP";
@@ -161,6 +195,45 @@ function buildReceiptHtml(order, { width = 80, storeName = "", offsetMm = 0 } = 
     ${change}
     ${order.receipt_cpf ? `<div>CPF na nota: ${esc(order.receipt_cpf)}</div>` : ""}
     ${order.notes ? `<div class="line"></div><div>Obs.: ${esc(order.notes)}</div>` : ""}
+    <div class="foot">gestou. cardapio</div>
+  </body></html>`;
+}
+
+// Via de PRODUÇÃO em HTML (cozinha/bar via driver do Windows): sem preços,
+// itens em letra grande — só o que a estação precisa pra montar o pedido.
+function buildKitchenReceiptHtml(order, { width = 80, offsetMm = 0, roleLabel = "" } = {}) {
+  const mm = printableMm(width);
+  const off = Number(offsetMm) || 0;
+  const takeout = order.channel === "ONLINE_PICKUP";
+  let dt = "";
+  try { dt = new Date(order.created_at).toLocaleString("pt-BR"); } catch { /* ignore */ }
+
+  const items = (order.items || []).map((it) => {
+    const opts = (it.options || []).map((o) => `<div class="opt">+ ${esc(o.option_name)}</div>`).join("");
+    const notes = it.notes ? `<div class="opt b">OBS: ${esc(it.notes)}</div>` : "";
+    return `<div class="item">${it.qty}x ${esc(it.product_name)}</div>${opts}${notes}`;
+  }).join("");
+
+  return `<!doctype html><html><head><meta charset="utf-8"><style>
+    @page { margin: 0; }
+    * { box-sizing: border-box; }
+    html, body { width: ${mm}mm; margin: 0; padding: 0; }
+    body { margin-left: ${off}mm; padding: 1mm 1mm 4mm; font-family: 'Courier New', monospace; font-size: 12px; line-height: 1.35; color: #000; }
+    .c { text-align: center; } .b { font-weight: bold; } .big { font-size: 17px; font-weight: bold; }
+    .line { border-top: 1px dashed #000; margin: 5px 0; }
+    .item { font-size: 16px; font-weight: bold; margin-top: 4px; }
+    .opt { padding-left: 10px; font-size: 12px; }
+    .foot { text-align: center; margin-top: 8px; font-size: 11px; }
+  </style></head><body>
+    <div class="c big">${esc(roleLabel || "COZINHA")}</div>
+    <div class="c big">PEDIDO ${esc(order.code || "")}</div>
+    ${dt ? `<div class="c">${esc(dt)}</div>` : ""}
+    <div class="line"></div>
+    <div class="b">${takeout ? "RETIRADA NA LOJA" : "ENTREGA"}</div>
+    ${order.customer_name ? `<div>${esc(order.customer_name)}</div>` : ""}
+    <div class="line"></div>
+    ${items}
+    ${order.notes ? `<div class="line"></div><div class="b">OBSERVACAO: ${esc(order.notes)}</div>` : ""}
     <div class="foot">gestou. cardapio</div>
   </body></html>`;
 }
@@ -234,13 +307,4 @@ function sendPrinter(buffer, printerName) {
   });
 }
 
-async function printOrder(order, cfg) {
-  const buffer = buildReceipt(order, { width: cfg.width, storeName: cfg.storeName });
-  const copies = Math.max(1, Math.min(5, cfg.copies || 1));
-  for (let i = 0; i < copies; i++) {
-    if (cfg.mode === "network") await sendNetwork(buffer, cfg.ip, cfg.port);
-    else await sendPrinter(buffer, cfg.printerName);
-  }
-}
-
-module.exports = { buildReceipt, buildReceiptHtml, printableMm, printOrder, listPrinters, sendNetwork, sendPrinter };
+module.exports = { buildReceipt, buildReceiptHtml, printableMm, listPrinters, sendNetwork, sendPrinter };

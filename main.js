@@ -77,15 +77,39 @@ function printHtmlSilent(html, deviceName, widthMm) {
   });
 }
 
-async function doPrint(order, cfg) {
-  const copies = Math.max(1, Math.min(5, cfg.copies || 1));
+// Imprime o pedido em UMA impressora configurada (com as cópias/layout dela).
+async function printOn(order, p, cfg) {
+  const copies = Math.max(1, Math.min(5, Number(p.copies) || 1));
+  const opts = { width: p.width, storeName: cfg.storeName, layout: p.layout, roleLabel: p.label };
   for (let i = 0; i < copies; i++) {
-    if (cfg.mode === "network") {
-      await escpos.sendNetwork(escpos.buildReceipt(order, { width: cfg.width, storeName: cfg.storeName }), cfg.ip, cfg.port);
+    if (p.mode === "network") {
+      await escpos.sendNetwork(escpos.buildReceipt(order, opts), p.ip, p.port);
     } else {
-      await printHtmlSilent(escpos.buildReceiptHtml(order, { width: cfg.width, storeName: cfg.storeName, offsetMm: cfg.offsetMm }), cfg.printerName, escpos.printableMm(cfg.width));
+      await printHtmlSilent(escpos.buildReceiptHtml(order, { ...opts, offsetMm: p.offsetMm }), p.printerName, escpos.printableMm(p.width));
     }
   }
+}
+
+// Imprime em TODAS as impressoras ativas (Caixa, Cozinha 1..N, Fiscal...).
+// auto=true filtra as que participam da impressão automática.
+// Falha PARCIAL (uma imprimiu, outra não) não lança — devolve { fails } pro status
+// avisar qual setor falhou, sem reimprimir as que deram certo no próximo ciclo.
+// Só lança quando NENHUMA imprimiu (aí o poll tenta de novo).
+async function doPrint(order, cfg, { auto = false } = {}) {
+  const printers = (cfg.printers || []).filter((p) => p && p.enabled !== false && (!auto || p.auto !== false));
+  if (!printers.length) throw new Error("nenhuma impressora ativa — configure em Impressoras");
+  const fails = [];
+  let okCount = 0;
+  for (const p of printers) {
+    try {
+      await printOn(order, p, cfg);
+      okCount++;
+    } catch (e) {
+      fails.push(`${p.label || "impressora"}: ${e.message}`);
+    }
+  }
+  if (!okCount) throw new Error(fails.join(" · "));
+  return { okCount, fails };
 }
 
 // ---------- API ----------
@@ -128,12 +152,17 @@ async function poll() {
       c = store.save({ printedIds: [...new Set([...(c.printedIds || []), ...hist])], printedSeeded: true });
     }
 
+    // Falhas parciais do ciclo (uma impressora imprimiu, outra não): não bloqueiam
+    // o pedido (não reimprime as que deram certo), mas aparecem no status.
+    let partialFails = [];
+
     // Reimpressões pedidas no PAINEL (botão Imprimir): sempre imprime, independente
     // do modo automático e do dedupe — o lojista pediu explicitamente. Ack via /done.
     for (const j of data.jobs || []) {
       if (!j || !j.order || doneJobs.has(j.job_id)) continue;
       try {
-        await doPrint(j.order, store.load());
+        const r = await doPrint(j.order, store.load());
+        partialFails.push(...r.fails);
         doneJobs.add(j.job_id); // não repete nem se o ack falhar (guarda em memória)
         api(`/print/jobs/${j.job_id}/done`, { method: "POST", body: {} }).catch(() => {});
       } catch (e) {
@@ -152,7 +181,8 @@ async function poll() {
       : orders.filter((o) => !printed.has(o.id) && (mode === "arrival" || o.status !== "PLACED"));
     for (const o of fila) {
       try {
-        await doPrint(o, store.load());
+        const r = await doPrint(o, store.load(), { auto: true });
+        partialFails.push(...r.fails);
         markPrinted(o.id);
       } catch (e) {
         lastStatus = { ok: false, msg: "erro ao imprimir: " + e.message };
@@ -160,7 +190,9 @@ async function poll() {
         return; // para; tenta de novo no próximo ciclo (não pula pedido)
       }
     }
-    lastStatus = { ok: true, msg: `conectado · ${data.store_name || ""}` };
+    lastStatus = partialFails.length
+      ? { ok: false, msg: "impresso com falha em: " + [...new Set(partialFails)].join(" · ") }
+      : { ok: true, msg: `conectado · ${data.store_name || ""}` };
     if (win && !win.isDestroyed()) win.webContents.send("orders", orders.slice().reverse()); // desc p/ UI
     pushStatus();
   } catch (e) {
@@ -185,12 +217,13 @@ ipcMain.handle("get-config", () => {
   return { ...c, token: c.token ? "•••" : null, paired: !!c.token, version: app.getVersion() }; // não expõe o token cru
 });
 ipcMain.handle("save-config", (_e, patch) => {
-  const allowed = ["mode", "printerName", "ip", "port", "width", "offsetMm", "copies", "autoMode", "apiUrl", "autostart"];
+  const allowed = ["printers", "autoMode", "apiUrl", "autostart"];
   const clean = {};
   for (const k of allowed) if (k in patch) clean[k] = patch[k];
   if (clean.autoMode && !["accepted", "arrival", "off"].includes(clean.autoMode)) delete clean.autoMode;
   if ("autostart" in clean) clean.autostart = !!clean.autostart;
-  const c = store.save(clean);
+  if ("printers" in clean && !Array.isArray(clean.printers)) delete clean.printers;
+  const c = store.save(clean); // store.save sanitiza cada impressora
   if ("autostart" in clean) applyAutostart(clean.autostart);
   return { ok: true, config: { ...c, token: c.token ? "•••" : null, paired: !!c.token } };
 });
@@ -204,13 +237,24 @@ ipcMain.handle("pair", async (_e, code) => {
   return { ok: true, store_name: data.store_name };
 });
 ipcMain.handle("unpair", () => { store.save({ token: null, storeName: null, printedIds: [], printedSeeded: false, lastPrintedId: 0 }); return { ok: true }; });
-ipcMain.handle("test-print", async () => {
-  await doPrint(SAMPLE, store.load());
+// Teste: com printerId testa SÓ aquela impressora (mesmo desativada — pra calibrar);
+// sem id, testa todas as ativas.
+ipcMain.handle("test-print", async (_e, printerId) => {
+  const cfg = store.load();
+  if (printerId) {
+    const p = (cfg.printers || []).find((x) => x.id === printerId);
+    if (!p) throw new Error("impressora não encontrada — salve antes de testar");
+    await printOn(SAMPLE, p, cfg);
+    return { ok: true };
+  }
+  const r = await doPrint(SAMPLE, cfg);
+  if (r.fails.length) throw new Error("falha em: " + r.fails.join(" · "));
   return { ok: true };
 });
-ipcMain.handle("print-order", async (_e, order, copies) => {
-  await doPrint(order, { ...store.load(), copies: copies || store.load().copies });
+ipcMain.handle("print-order", async (_e, order) => {
+  const r = await doPrint(order, store.load());
   markPrinted(order.id); // impresso na mão não sai de novo quando o pedido for aceito
+  if (r.fails.length) throw new Error("falha em: " + r.fails.join(" · "));
   return { ok: true };
 });
 

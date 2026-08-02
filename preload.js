@@ -6,8 +6,8 @@ contextBridge.exposeInMainWorld("gp", {
   listPrinters: () => ipcRenderer.invoke("list-printers"),
   pair: (code) => ipcRenderer.invoke("pair", code),
   unpair: () => ipcRenderer.invoke("unpair"),
-  testPrint: () => ipcRenderer.invoke("test-print"),
-  printOrder: (order, copies) => ipcRenderer.invoke("print-order", order, copies),
+  testPrint: (printerId) => ipcRenderer.invoke("test-print", printerId),
+  printOrder: (order) => ipcRenderer.invoke("print-order", order),
   onStatus: (cb) => ipcRenderer.on("status", (_e, s) => cb(s)),
   onOrders: (cb) => ipcRenderer.on("orders", (_e, o) => cb(o)),
 });

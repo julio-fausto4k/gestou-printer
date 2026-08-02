@@ -29,6 +29,15 @@
     .switch { display:flex; align-items:center; gap:8px; }
     .hidden { display:none; }
     .ok-txt { color:var(--ok); } .bad-txt { color:var(--bad); }
+    .pcard { border:1px solid var(--line); border-radius:12px; padding:12px; margin-top:10px; background:#12151c; }
+    .pcard.off { opacity:.55; }
+    .phead { display:flex; align-items:center; gap:8px; margin-bottom:2px; }
+    .phead input[type="text"] { font-weight:700; font-size:15px; }
+    .pdel { flex:0 0 auto; background:#0d0f14; border:1px solid var(--line); color:var(--dim); border-radius:8px; padding:8px 10px; font-size:13px; cursor:pointer; }
+    .pdel:hover { color:var(--bad); border-color:var(--bad); }
+    .pchecks { display:flex; gap:16px; margin-top:10px; flex-wrap:wrap; }
+    .pchecks label { display:flex; align-items:center; gap:6px; margin:0; color:var(--tx); font-size:13px; cursor:pointer; }
+    .pchecks input { width:auto; accent-color:var(--acc); }
   </style>
 </head>
 <body>
@@ -58,44 +67,36 @@
       </div>
     </div>
 
-    <!-- Impressora -->
+    <!-- Impressoras -->
     <div class="card">
-      <h2>2. Impressora</h2>
-      <label>Como está ligada?</label>
-      <select id="mode">
-        <option value="printer">Impressora instalada no Windows (USB)</option>
-        <option value="network">Impressora de rede (IP)</option>
-      </select>
+      <h2>2. Impressoras</h2>
+      <div class="muted" style="margin-bottom:8px">Configure uma impressora por setor — <b>Caixa</b>, <b>Cozinha 1, 2, 3…</b>, <b>Bar</b>, <b>Fiscal</b>. Cada pedido sai em todas as impressoras ativas, cada uma com sua via.</div>
+      <div id="printersList"></div>
+      <button class="ghost" id="addPrinterBtn" style="margin-top:10px;width:100%">+ Adicionar impressora</button>
+      <datalist id="roleList">
+        <option value="Caixa"></option>
+        <option value="Balcão"></option>
+        <option value="Fiscal"></option>
+        <option value="Bar"></option>
+        <option value="Expedição"></option>
+        <option value="Cozinha 1"></option>
+        <option value="Cozinha 2"></option>
+        <option value="Cozinha 3"></option>
+        <option value="Cozinha 4"></option>
+        <option value="Cozinha 5"></option>
+      </datalist>
+    </div>
 
-      <div id="printerBox">
-        <label>Escolha a impressora</label>
-        <div class="row">
-          <select id="printerName"></select>
-          <button class="ghost" id="reloadPrinters" style="flex:0 0 auto">↻</button>
-        </div>
-      </div>
-
-      <div id="networkBox" class="hidden">
-        <div class="row">
-          <div><label>IP da impressora</label><input id="ip" placeholder="192.168.0.50" /></div>
-          <div style="flex:0 0 120px"><label>Porta</label><input id="port" value="9100" /></div>
-        </div>
-      </div>
-
-      <div class="row" style="margin-top:6px">
-        <div><label>Largura</label><select id="width"><option value="80">80 mm</option><option value="58">58 mm</option></select></div>
-        <div><label>Cópias por pedido</label><input id="copies" type="number" min="1" max="5" value="1" /></div>
-        <div><label>Ajuste horizontal (mm)</label><input id="offsetMm" type="number" step="1" value="0" /></div>
-      </div>
-      <div class="muted">Se a impressão sair deslocada pra direita (metade em branco à esquerda), coloque um valor <b>negativo</b> aqui (ex.: -8) e clique em Imprimir teste até encaixar.</div>
-
-      <label style="margin-top:12px">Impressão automática</label>
+    <!-- Impressão automática / geral -->
+    <div class="card">
+      <h2>3. Impressão automática</h2>
+      <label>Quando imprimir sozinho</label>
       <select id="autoMode">
         <option value="accepted">Quando o pedido for aceito (recomendado)</option>
         <option value="arrival">Assim que o pedido chegar (antes de aceitar)</option>
         <option value="off">Nunca — só manual, na lista abaixo</option>
       </select>
-      <div class="muted">No modo recomendado, a comanda sai sozinha (com as cópias configuradas) assim que você aceita o pedido no painel do gestou.</div>
+      <div class="muted">No modo recomendado, a comanda sai sozinha em todas as impressoras ativas assim que você aceita o pedido no painel do gestou.</div>
 
       <label class="switch" style="margin-top:12px;color:var(--tx);font-size:13px;cursor:pointer">
         <input type="checkbox" id="autostart" style="width:auto;accent-color:var(--acc)" />
@@ -105,7 +106,6 @@
 
       <div class="row" style="margin-top:12px">
         <button id="saveBtn">Salvar</button>
-        <button class="ghost" id="testBtn">Imprimir teste</button>
       </div>
       <div id="cfgMsg" class="muted" style="margin-top:8px"></div>
     </div>
@@ -113,7 +113,7 @@
     <!-- Pedidos (manual) -->
     <div class="card">
       <h2>Pedidos recentes</h2>
-      <div class="muted">Clique pra imprimir/reimprimir (usa as cópias configuradas).</div>
+      <div class="muted">Clique pra imprimir/reimprimir — sai em todas as impressoras ativas, cada uma com sua via.</div>
       <div id="orders"></div>
     </div>
   </div>
@@ -121,37 +121,160 @@
   <script>
     const $ = (id) => document.getElementById(id);
     let ORDERS = [];
+    let PRINTERS = [];      // config local das impressoras (salva no botão Salvar)
+    let SYS_PRINTERS = [];  // impressoras instaladas no Windows
 
     function money(c){ return "R$ " + (Number(c||0)/100).toFixed(2).replace(".",","); }
+    function uid(){ return "p" + Date.now().toString(36) + Math.floor(Math.random()*1e4).toString(36); }
 
     async function refreshConfig() {
       const c = await window.gp.getConfig();
       if (c.version) $("ver").textContent = "v" + c.version;
-      $("mode").value = c.mode;
-      $("ip").value = c.ip || ""; $("port").value = c.port || 9100;
-      $("width").value = String(c.width || 80); $("copies").value = c.copies || 1;
-      $("offsetMm").value = c.offsetMm || 0;
+      PRINTERS = (c.printers || []).map((p) => ({ ...p }));
       $("autoMode").value = c.autoMode || "accepted";
       $("autostart").checked = c.autostart !== false;
       $("notPaired").classList.toggle("hidden", !!c.paired);
       $("paired").classList.toggle("hidden", !c.paired);
       $("storeName").textContent = c.storeName || "—";
-      toggleMode();
-      await loadPrinters(c.printerName);
-    }
-    function toggleMode(){
-      const net = $("mode").value === "network";
-      $("networkBox").classList.toggle("hidden", !net);
-      $("printerBox").classList.toggle("hidden", net);
-    }
-    async function loadPrinters(sel){
-      const list = await window.gp.listPrinters();
-      $("printerName").innerHTML = list.length ? list.map(n=>`<option ${n===sel?"selected":""}>${n}</option>`).join("")
-        : `<option value="">(nenhuma impressora encontrada)</option>`;
+      SYS_PRINTERS = await window.gp.listPrinters();
+      renderPrinters();
     }
 
-    $("mode").onchange = toggleMode;
-    $("reloadPrinters").onclick = () => loadPrinters($("printerName").value);
+    // monta um <select>/campo sem innerHTML com valor do usuário (evita quebra com aspas)
+    function mkOpt(sel, value, text){ const o=document.createElement("option"); o.value=value; o.textContent=text; if(String(value)===String(sel)) o.selected=true; return o; }
+    function field(labelTxt, el, flex){ const d=document.createElement("div"); if(flex) d.style.flex=flex; const l=document.createElement("label"); l.textContent=labelTxt; d.appendChild(l); d.appendChild(el); return d; }
+
+    function renderPrinters(){
+      const box = $("printersList");
+      box.innerHTML = "";
+      if (!PRINTERS.length) {
+        const d = document.createElement("div");
+        d.className = "muted"; d.textContent = "Nenhuma impressora configurada — clique em Adicionar impressora.";
+        box.appendChild(d);
+      }
+      PRINTERS.forEach((p, idx) => {
+        const card = document.createElement("div");
+        card.className = "pcard" + (p.enabled === false ? " off" : "");
+
+        // cabeçalho: setor + remover
+        const head = document.createElement("div"); head.className = "phead";
+        const label = document.createElement("input");
+        label.type = "text"; label.setAttribute("list", "roleList");
+        label.placeholder = "Setor (ex.: Caixa, Cozinha 1, Fiscal)"; label.maxLength = 40;
+        label.value = p.label || "";
+        label.oninput = () => { p.label = label.value; };
+        const del = document.createElement("button"); del.className = "pdel"; del.textContent = "Remover";
+        del.onclick = () => {
+          if (PRINTERS.length === 1 && !confirm("Remover a única impressora? Sem impressora ativa, nenhuma comanda sai.")) return;
+          PRINTERS.splice(idx, 1); renderPrinters();
+        };
+        head.appendChild(label); head.appendChild(del);
+        card.appendChild(head);
+
+        // conexão
+        const mode = document.createElement("select");
+        mode.appendChild(mkOpt(p.mode, "printer", "Instalada no Windows (USB)"));
+        mode.appendChild(mkOpt(p.mode, "network", "Rede (IP)"));
+        mode.onchange = () => { p.mode = mode.value; renderPrinters(); };
+
+        const row1 = document.createElement("div"); row1.className = "row";
+        row1.appendChild(field("Como está ligada?", mode));
+        if (p.mode === "network") {
+          const ip = document.createElement("input"); ip.placeholder = "192.168.0.50"; ip.value = p.ip || "";
+          ip.oninput = () => { p.ip = ip.value.trim(); };
+          const port = document.createElement("input"); port.type = "number"; port.value = p.port || 9100;
+          port.oninput = () => { p.port = Number(port.value) || 9100; };
+          row1.appendChild(field("IP da impressora", ip));
+          row1.appendChild(field("Porta", port, "0 0 90px"));
+        } else {
+          const sel = document.createElement("select");
+          if (SYS_PRINTERS.length) SYS_PRINTERS.forEach((n) => sel.appendChild(mkOpt(p.printerName, n, n)));
+          else sel.appendChild(mkOpt("", "", "(nenhuma impressora encontrada)"));
+          if (p.printerName && !SYS_PRINTERS.includes(p.printerName)) sel.appendChild(mkOpt(p.printerName, p.printerName, p.printerName + " (não encontrada)"));
+          sel.onchange = () => { p.printerName = sel.value; };
+          if (!p.printerName && SYS_PRINTERS.length) p.printerName = SYS_PRINTERS[0];
+          const rel = document.createElement("button"); rel.className = "ghost"; rel.textContent = "↻"; rel.style.flex = "0 0 auto";
+          rel.onclick = async () => { SYS_PRINTERS = await window.gp.listPrinters(); renderPrinters(); };
+          const wrapSel = document.createElement("div"); wrapSel.className = "row"; wrapSel.style.flex = "2";
+          wrapSel.appendChild(field("Escolha a impressora", sel, "1"));
+          const relWrap = document.createElement("div"); relWrap.style.flex = "0 0 auto"; relWrap.style.alignSelf = "flex-end";
+          relWrap.appendChild(rel); wrapSel.appendChild(relWrap);
+          row1.appendChild(wrapSel);
+        }
+        card.appendChild(row1);
+
+        // via + largura + cópias + ajuste
+        const layout = document.createElement("select");
+        layout.appendChild(mkOpt(p.layout, "full", "Comanda completa (com preços)"));
+        layout.appendChild(mkOpt(p.layout, "kitchen", "Via de produção (sem preços, letra grande)"));
+        layout.onchange = () => { p.layout = layout.value; };
+        const width = document.createElement("select");
+        width.appendChild(mkOpt(String(p.width || 80), "80", "80 mm"));
+        width.appendChild(mkOpt(String(p.width || 80), "58", "58 mm"));
+        width.onchange = () => { p.width = Number(width.value); };
+        const copies = document.createElement("input"); copies.type = "number"; copies.min = 1; copies.max = 5; copies.value = p.copies || 1;
+        copies.oninput = () => { p.copies = Number(copies.value) || 1; };
+        const off = document.createElement("input"); off.type = "number"; off.step = 1; off.value = p.offsetMm || 0;
+        off.oninput = () => { p.offsetMm = Number(off.value) || 0; };
+
+        const row2 = document.createElement("div"); row2.className = "row"; row2.style.marginTop = "6px";
+        row2.appendChild(field("Tipo de via", layout, "2"));
+        row2.appendChild(field("Largura", width, "0 0 90px"));
+        row2.appendChild(field("Cópias", copies, "0 0 80px"));
+        row2.appendChild(field("Ajuste (mm)", off, "0 0 90px"));
+        card.appendChild(row2);
+
+        // ativa / automática / testar
+        const checks = document.createElement("div"); checks.className = "pchecks";
+        const mkCheck = (txt, val, fn) => {
+          const l = document.createElement("label"); const c = document.createElement("input");
+          c.type = "checkbox"; c.checked = val; c.onchange = () => fn(c.checked);
+          l.appendChild(c); l.appendChild(document.createTextNode(txt)); return l;
+        };
+        checks.appendChild(mkCheck("Ativa", p.enabled !== false, (v) => { p.enabled = v; renderPrinters(); }));
+        checks.appendChild(mkCheck("Imprime automático", p.auto !== false, (v) => { p.auto = v; }));
+        const test = document.createElement("button"); test.className = "ghost"; test.textContent = "Imprimir teste";
+        test.style.marginLeft = "auto"; test.style.padding = "8px 12px"; test.style.fontSize = "13px";
+        test.onclick = async () => {
+          test.disabled = true; test.textContent = "…";
+          try {
+            await saveAll(true);              // teste usa a config salva
+            await window.gp.testPrint(p.id);
+            test.textContent = "teste ✓";
+          } catch (e) { test.textContent = "erro"; $("cfgMsg").textContent = "erro no teste (" + (p.label || "impressora") + "): " + e.message; }
+          setTimeout(() => { test.disabled = false; test.textContent = "Imprimir teste"; }, 2500);
+        };
+        checks.appendChild(test);
+        card.appendChild(checks);
+
+        box.appendChild(card);
+      });
+    }
+
+    $("addPrinterBtn").onclick = () => {
+      const kitchens = PRINTERS.filter((p) => /cozinha/i.test(p.label || "")).length;
+      PRINTERS.push({
+        id: uid(), label: "Cozinha " + (kitchens + 1), enabled: true, auto: true,
+        mode: "printer", printerName: SYS_PRINTERS[0] || "", ip: "", port: 9100,
+        width: 80, offsetMm: 0, copies: 1, layout: "kitchen",
+      });
+      renderPrinters();
+    };
+
+    async function saveAll(silent){
+      const r = await window.gp.saveConfig({
+        printers: PRINTERS,
+        autoMode: $("autoMode").value,
+        autostart: $("autostart").checked,
+      });
+      if (!silent) {
+        // pega a sanitização do main (clamps/ids) e re-renderiza; no save silencioso
+        // (antes do teste) mantém os MESMOS objetos — os inputs na tela apontam pra eles
+        PRINTERS = (r.config.printers || []).map((p) => ({ ...p }));
+        renderPrinters();
+        $("cfgMsg").textContent = "Salvo ✓"; setTimeout(() => $("cfgMsg").textContent = "", 2000);
+      }
+    }
 
     $("pairBtn").onclick = async () => {
       $("pairErr").textContent = "";
@@ -166,21 +289,7 @@
       if (!confirm("Desconectar este computador da loja?")) return;
       await window.gp.unpair(); await refreshConfig();
     };
-    $("saveBtn").onclick = async () => {
-      await window.gp.saveConfig({
-        mode: $("mode").value, printerName: $("printerName").value, ip: $("ip").value.trim(),
-        port: Number($("port").value) || 9100, width: Number($("width").value), copies: Number($("copies").value) || 1,
-        offsetMm: Number($("offsetMm").value) || 0,
-        autoMode: $("autoMode").value,
-        autostart: $("autostart").checked,
-      });
-      $("cfgMsg").textContent = "Salvo ✓"; setTimeout(()=>$("cfgMsg").textContent="", 2000);
-    };
-    $("testBtn").onclick = async () => {
-      $("cfgMsg").textContent = "imprimindo teste…";
-      try { await window.gp.testPrint(); $("cfgMsg").textContent = "teste enviado ✓"; }
-      catch (e) { $("cfgMsg").textContent = "erro: " + e.message; }
-    };
+    $("saveBtn").onclick = () => saveAll();
 
     window.gp.onStatus((s) => {
       $("dot").classList.toggle("ok", !!s.ok);
