@@ -318,6 +318,16 @@ function listPrinters() {
 }
 
 // P/Invoke winspool: manda os bytes ESC/POS em RAW pra impressora instalada (USB ou rede).
+// P/Invoke winspool: manda os bytes ESC/POS em RAW pra impressora instalada (USB ou rede).
+//
+// DOIS BUGS QUE FAZIAM ISTO NUNCA FUNCIONAR (corrigidos na 1.5.2):
+//  1) StartDocPrinter estava declarado SEM CharSet.Unicode, entao o P/Invoke resolvia
+//     para StartDocPrinterA (ANSI) e lia a struct Unicode como ANSI: o datatype "RAW"
+//     (R A W ) virava "R", que nao existe -> ERRO 1804 (ERROR_INVALID_DATATYPE).
+//     Provado ao vivo: a MESMA impressora recusa em ANSI e aceita em Unicode.
+//  2) o retorno de StartDocPrinter/StartPagePrinter/WritePrinter nao era conferido, entao
+//     a falha passava batido e o app dizia que imprimiu sem ter saido nada -- a pior
+//     forma de falhar, porque some o pedido sem ninguem ficar sabendo.
 const _PS_RAW = `param([string]$printer,[string]$path)
 $ErrorActionPreference='Stop'
 Add-Type @"
@@ -326,12 +336,22 @@ public class GestouRaw {
  [StructLayout(LayoutKind.Sequential,CharSet=CharSet.Unicode)] public struct DI { [MarshalAs(UnmanagedType.LPWStr)] public string n; [MarshalAs(UnmanagedType.LPWStr)] public string o; [MarshalAs(UnmanagedType.LPWStr)] public string t; }
  [DllImport("winspool.drv",CharSet=CharSet.Unicode,SetLastError=true)] public static extern bool OpenPrinter(string s,out IntPtr h,IntPtr p);
  [DllImport("winspool.drv",SetLastError=true)] public static extern bool ClosePrinter(IntPtr h);
- [DllImport("winspool.drv",SetLastError=true)] public static extern bool StartDocPrinter(IntPtr h,int l,ref DI d);
+ [DllImport("winspool.drv",CharSet=CharSet.Unicode,EntryPoint="StartDocPrinterW",SetLastError=true)] public static extern bool StartDocPrinter(IntPtr h,int l,ref DI d);
  [DllImport("winspool.drv",SetLastError=true)] public static extern bool EndDocPrinter(IntPtr h);
  [DllImport("winspool.drv",SetLastError=true)] public static extern bool StartPagePrinter(IntPtr h);
  [DllImport("winspool.drv",SetLastError=true)] public static extern bool EndPagePrinter(IntPtr h);
  [DllImport("winspool.drv",SetLastError=true)] public static extern bool WritePrinter(IntPtr h,byte[] b,int c,out int w);
- public static void Send(string pr,byte[] by){ IntPtr h; if(!OpenPrinter(pr,out h,IntPtr.Zero)) throw new Exception("Nao consegui abrir a impressora: "+pr); var d=new DI(); d.n="Gestou"; d.t="RAW"; StartDocPrinter(h,1,ref d); StartPagePrinter(h); int w; WritePrinter(h,by,by.Length,out w); EndPagePrinter(h); EndDocPrinter(h); ClosePrinter(h); }
+ public static void Send(string pr,byte[] by){
+  IntPtr h; if(!OpenPrinter(pr,out h,IntPtr.Zero)) throw new Exception("Nao consegui abrir a impressora ["+pr+"] (erro "+Marshal.GetLastWin32Error()+")");
+  try {
+   var d=new DI(); d.n="Gestou"; d.t="RAW";
+   if(!StartDocPrinter(h,1,ref d)) throw new Exception("A impressora recusou o envio direto (erro "+Marshal.GetLastWin32Error()+")");
+   if(!StartPagePrinter(h)) throw new Exception("StartPagePrinter falhou (erro "+Marshal.GetLastWin32Error()+")");
+   int w; if(!WritePrinter(h,by,by.Length,out w)) throw new Exception("WritePrinter falhou (erro "+Marshal.GetLastWin32Error()+")");
+   if(w!=by.Length) throw new Exception("A impressora aceitou so "+w+" de "+by.Length+" bytes");
+   EndPagePrinter(h); EndDocPrinter(h);
+  } finally { ClosePrinter(h); }
+ }
 }
 "@
 [GestouRaw]::Send($printer,[IO.File]::ReadAllBytes($path))`;
