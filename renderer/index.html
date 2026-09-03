@@ -224,6 +224,29 @@
         row2.appendChild(field("Ajuste (mm)", off, "0 0 90px"));
         card.appendChild(row2);
 
+        // qualidade + intensidade (o que resolve a comanda saindo clara)
+        const dark = document.createElement("select");
+        dark.appendChild(mkOpt(p.darkness || "dark", "dark", "Escuro (recomendado)"));
+        dark.appendChild(mkOpt(p.darkness || "dark", "darker", "Muito escuro"));
+        dark.appendChild(mkOpt(p.darkness || "dark", "normal", "Normal (padrão da impressora)"));
+        dark.onchange = () => { p.darkness = dark.value; };
+        const row3 = document.createElement("div"); row3.className = "row"; row3.style.marginTop = "6px";
+        if (p.mode !== "network") {
+          const render = document.createElement("select");
+          render.appendChild(mkOpt(p.render || "escpos", "escpos", "Texto da impressora (recomendado)"));
+          render.appendChild(mkOpt(p.render || "escpos", "grafico", "Modo gráfico (só se falhar)"));
+          render.onchange = () => { p.render = render.value; };
+          row3.appendChild(field("Como imprimir", render, "2"));
+        }
+        row3.appendChild(field("Intensidade", dark, "2"));
+        card.appendChild(row3);
+        const hint = document.createElement("div");
+        hint.className = "muted"; hint.style.marginTop = "4px"; hint.style.fontSize = "12px";
+        hint.textContent = p.mode === "network"
+          ? "Se a comanda sair fraca, use Muito escuro."
+          : "Comanda saindo clara? Deixe em Texto da impressora. Se nada sair, tente Modo gráfico.";
+        card.appendChild(hint);
+
         // ativa / automática / testar
         const checks = document.createElement("div"); checks.className = "pchecks";
         const mkCheck = (txt, val, fn) => {
@@ -239,8 +262,10 @@
           test.disabled = true; test.textContent = "…";
           try {
             await saveAll(true);              // teste usa a config salva
-            await window.gp.testPrint(p.id);
-            test.textContent = "teste ✓";
+            const r = await window.gp.testPrint(p.id);
+            // dizer o caminho usado é o que permite calibrar em cada cliente: se veio
+            // "gráfico", o ESC/POS falhou naquela impressora e a comanda sai mais clara
+            test.textContent = r && r.how === "grafico" ? "teste ✓ (gráfico)" : "teste ✓ (nítido)";
           } catch (e) { test.textContent = "erro"; $("cfgMsg").textContent = "erro no teste (" + (p.label || "impressora") + "): " + e.message; }
           setTimeout(() => { test.disabled = false; test.textContent = "Imprimir teste"; }, 2500);
         };

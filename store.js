@@ -13,7 +13,8 @@ const DEFAULTS = {
   // ---- impressoras (multi) ----
   // Cada entrada: { id, label ("Caixa", "Cozinha 1", "Fiscal"...), enabled, auto,
   //                 mode: "printer"|"network", printerName, ip, port,
-  //                 width: 58|80, offsetMm, copies, layout: "full"|"kitchen" }
+  //                 width: 58|80, offsetMm, copies, layout: "full"|"kitchen",
+  //                 render: "escpos"|"grafico", darkness: "normal"|"dark"|"darker" }
   // "full"    = comanda completa (preços, totais, pagamento) — caixa/balcão/fiscal
   // "kitchen" = via de produção (sem preços, itens em letra grande) — cozinha/bar
   printers: [],
@@ -56,6 +57,13 @@ function sanitizePrinter(p) {
     offsetMm: Number(p.offsetMm) || 0,
     copies: Math.max(1, Math.min(5, Number(p.copies) || 1)),
     layout: p.layout === "kitchen" ? "kitchen" : "full",
+    // como a comanda vai pra impressora instalada no Windows:
+    //   "escpos"  = texto nativo da impressora (preto sólido) — padrão desde a 1.5
+    //   "grafico" = a página renderizada como imagem pelo driver (saía cinza; fica como
+    //               reserva para impressora que não aceita RAW)
+    render: p.render === "grafico" ? "grafico" : "escpos",
+    // energia por ponto: "normal" (fábrica) | "dark" (padrão) | "darker" (térmica gasta)
+    darkness: ["normal", "dark", "darker"].includes(p.darkness) ? p.darkness : "dark",
   };
 }
 

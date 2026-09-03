@@ -78,16 +78,40 @@ function printHtmlSilent(html, deviceName, widthMm) {
 }
 
 // Imprime o pedido em UMA impressora configurada (com as cópias/layout dela).
+// Devolve COMO imprimiu ("escpos" | "grafico") — o teste mostra isso na tela, que é
+// como se descobre, em cada cliente, se a via boa está valendo.
+//
+// POR QUE ISTO IMPORTA (a comanda saía cinza): pela impressora do Windows a comanda ia
+// como HTML, ou seja, o Chromium rasterizava a página e o driver mandava uma IMAGEM.
+// Texto com antialias vira dithering na térmica — pontos esparsos, cinza. O ESC/POS
+// nativo usa a fonte da própria impressora, com o ponto cheio: preto sólido, igual ao
+// de qualquer outro app de pedidos. O caminho gráfico fica como reserva, porque nem
+// toda impressora instalada aceita RAW (impressora virtual, driver "Generic/Text Only").
 async function printOn(order, p, cfg) {
   const copies = Math.max(1, Math.min(5, Number(p.copies) || 1));
-  const opts = { width: p.width, storeName: cfg.storeName, layout: p.layout, roleLabel: p.label };
+  const opts = {
+    width: p.width, storeName: cfg.storeName, layout: p.layout, roleLabel: p.label,
+    darkness: p.darkness || "dark",
+  };
+  let how = "escpos";
   for (let i = 0; i < copies; i++) {
     if (p.mode === "network") {
       await escpos.sendNetwork(escpos.buildReceipt(order, opts), p.ip, p.port);
-    } else {
-      await printHtmlSilent(escpos.buildReceiptHtml(order, { ...opts, offsetMm: p.offsetMm }), p.printerName, escpos.printableMm(p.width));
+      continue;
     }
+    if ((p.render || "escpos") === "escpos") {
+      try {
+        await escpos.sendPrinter(escpos.buildReceipt(order, opts), p.printerName);
+        continue;
+      } catch (e) {
+        // nunca deixar o pedido sem sair por causa disto: cai no caminho gráfico
+        console.warn(`[gestou-printer] "${p.label}": ESC/POS falhou (${e.message}) — caindo no modo gráfico`);
+      }
+    }
+    await printHtmlSilent(escpos.buildReceiptHtml(order, { ...opts, offsetMm: p.offsetMm }), p.printerName, escpos.printableMm(p.width));
+    how = "grafico";
   }
+  return how;
 }
 
 // Imprime em TODAS as impressoras ativas (Caixa, Cozinha 1..N, Fiscal...).
@@ -244,8 +268,8 @@ ipcMain.handle("test-print", async (_e, printerId) => {
   if (printerId) {
     const p = (cfg.printers || []).find((x) => x.id === printerId);
     if (!p) throw new Error("impressora não encontrada — salve antes de testar");
-    await printOn(SAMPLE, p, cfg);
-    return { ok: true };
+    const how = await printOn(SAMPLE, p, cfg);
+    return { ok: true, how };
   }
   const r = await doPrint(SAMPLE, cfg);
   if (r.fails.length) throw new Error("falha em: " + r.fails.join(" · "));

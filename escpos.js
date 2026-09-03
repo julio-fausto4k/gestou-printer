@@ -5,8 +5,31 @@ const os = require("os");
 const path = require("path");
 const { execFile } = require("child_process");
 
-const ESC = 0x1b, GS = 0x1d;
+const ESC = 0x1b, GS = 0x1d, DC2 = 0x12;
 const INIT = [ESC, 0x40];
+
+// ---- intensidade (por que a comanda saia CLARA) ------------------------------------
+// Duas causas, e a segunda so aparece comparando com outro app na MESMA impressora:
+//  1) no modo USB a comanda ia como IMAGEM (HTML pelo driver do Windows) — texto com
+//     antialias vira dithering na termica, ou seja, cinza. O ESC/POS nativo usa a fonte
+//     da propria impressora, ponto cheio: preto solido. (o conserto esta no main.js)
+//  2) o ESC @ reseta a termica para o aquecimento de FABRICA (heating time 800us), que
+//     e conservador. Estes comandos sobem a energia por ponto.
+// ESC 7 n1 n2 n3 = max heating dots (unidade 8 pontos, padrao 7) / heating time (10us,
+//   padrao 80, faixa 3-255) / heating interval (10us, padrao 2).
+// DC2 # n = densidade nos bits D4-D0 (50% + 5%*n) e break time em D7-D5 (n*250us).
+// Impressora que nao conhece o comando ignora — por isso o nivel mais agressivo e opcional.
+const HEAT = (dots, time, interval) => [ESC, 0x37, dots, time, interval];
+const DENSITY = (density, breakTime) => [DC2, 0x23, ((breakTime & 7) << 5) | (density & 31)];
+
+const DARKNESS = {
+  normal: [],                                        // como saia antes (padrao de fabrica)
+  dark: [HEAT(11, 150, 40)],                         // ~1,5ms por ponto (fabrica: 0,8ms)
+  darker: [HEAT(11, 210, 40), DENSITY(14, 2)],       // para termica gasta / papel ruim
+};
+function darknessCmds(level) {
+  return DARKNESS[level] || DARKNESS.dark;
+}
 const ALIGN_L = [ESC, 0x61, 0], ALIGN_C = [ESC, 0x61, 1];
 const BOLD_ON = [ESC, 0x45, 1], BOLD_OFF = [ESC, 0x45, 0];
 const BIG_ON = [GS, 0x21, 0x11], BIG_OFF = [GS, 0x21, 0x00];
@@ -20,8 +43,15 @@ function ascii(s) {
 }
 function brl(c) { return "R$ " + (Number(c || 0) / 100).toFixed(2).replace(".", ","); }
 
+// forma de pagamento em portugues (a comanda saia com o codigo cru: "PAGA NA ENTREGA: CASH")
+const POD = { cash: "Dinheiro", credit: "Cartao de credito", debit: "Cartao de debito", pix: "Pix na entrega" };
+
 class Doc {
-  constructor(width) { this.w = cols(width); this.buf = [INIT]; }
+  constructor(width, darkness = "dark") {
+    this.w = cols(width);
+    // o ESC @ zera a configuracao da impressora, entao a intensidade vem LOGO DEPOIS
+    this.buf = [INIT, ...darknessCmds(darkness)];
+  }
   raw(a) { this.buf.push(a); return this; }
   text(s) { this.buf.push(Buffer.from(ascii(s), "latin1")); return this; }
   nl(n = 1) { for (let i = 0; i < n; i++) this.buf.push(Buffer.from("\n", "latin1")); return this; }
@@ -54,9 +84,9 @@ class Doc {
   toBuffer() { this.raw(CUT); return Buffer.concat(this.buf.map((b) => (Buffer.isBuffer(b) ? b : Buffer.from(b)))); }
 }
 
-function buildReceipt(order, { width = 80, storeName = "", layout = "full", roleLabel = "" } = {}) {
-  if (layout === "kitchen") return buildKitchenReceipt(order, { width, roleLabel });
-  const d = new Doc(width);
+function buildReceipt(order, { width = 80, storeName = "", layout = "full", roleLabel = "", darkness = "dark" } = {}) {
+  if (layout === "kitchen") return buildKitchenReceipt(order, { width, roleLabel, darkness });
+  const d = new Doc(width, darkness);
   d.raw(ALIGN_C).raw(BOLD_ON).raw(BIG_ON).text(storeName || order.store_name || "Pedido").nl().raw(BIG_OFF).raw(BOLD_OFF);
   d.raw(BOLD_ON).text(`PEDIDO ${order.code || ""}`).nl().raw(BOLD_OFF);
   try { d.text(new Date(order.created_at).toLocaleString("pt-BR")).nl(); } catch { /* ignore */ }
@@ -88,11 +118,22 @@ function buildReceipt(order, { width = 80, storeName = "", layout = "full", role
   if (order.discount_cents) d.lr("Desconto", "-" + brl(order.discount_cents));
   d.raw(BOLD_ON).lr("TOTAL", brl(order.total_cents)).raw(BOLD_OFF);
 
-  const pay = order.payment_status === "PAID" ? "PAGO ONLINE"
-    : order.pod_method ? `PAGA NA ${takeout ? "RETIRADA" : "ENTREGA"}: ${order.pod_method.toUpperCase()}`
-    : "";
-  if (pay) d.text(pay).nl();
-  if (order.pod_method === "cash" && order.change_for_cents) d.text(`Troco para ${brl(order.change_for_cents)}`).nl();
+  d.nl();
+  if (order.payment_status === "PAID") {
+    d.raw(BOLD_ON).center("* JA PAGO - NAO COBRAR *").raw(BOLD_OFF);
+    d.center("pago online no cardapio");
+  } else {
+    d.raw(BOLD_ON).center("* COBRAR DO CLIENTE *").nl();
+    d.raw(BIG_ON).center(brl(order.total_cents)).raw(BIG_OFF).raw(BOLD_OFF);
+    const forma = POD[order.pod_method] || "forma nao informada";
+    d.center(forma);
+    if (order.pod_method === "cash") {
+      d.center(order.change_for_cents
+        ? `Troco para ${brl(order.change_for_cents)} (levar ${brl(Math.max(0, order.change_for_cents - order.total_cents))})`
+        : "Nao precisa de troco");
+    }
+  }
+  d.nl();
   if (order.receipt_cpf) d.text(`CPF na nota: ${order.receipt_cpf}`).nl();
   if (order.notes) { d.line(); d.wrap(`Observacao: ${order.notes}`); }
 
@@ -102,8 +143,8 @@ function buildReceipt(order, { width = 80, storeName = "", layout = "full", role
 
 // Via de PRODUÇÃO (cozinha/bar): sem preços nem pagamento — só o que a estação
 // precisa pra montar o pedido, em letra grande.
-function buildKitchenReceipt(order, { width = 80, roleLabel = "" } = {}) {
-  const d = new Doc(width);
+function buildKitchenReceipt(order, { width = 80, roleLabel = "", darkness = "dark" } = {}) {
+  const d = new Doc(width, darkness);
   d.raw(ALIGN_C).raw(BOLD_ON).raw(BIG_ON).text(roleLabel || "COZINHA").nl();
   d.text(`PEDIDO ${order.code || ""}`).nl().raw(BIG_OFF).raw(BOLD_OFF);
   try { d.text(new Date(order.created_at).toLocaleString("pt-BR")).nl(); } catch { /* ignore */ }
@@ -164,9 +205,15 @@ function buildReceiptHtml(order, { width = 80, storeName = "", offsetMm = 0, lay
   if (order.discount_cents) totals += totalRow("Desconto", "-" + brl(order.discount_cents));
   totals += totalRow("TOTAL", brl(order.total_cents), "b");
 
-  const pay = order.payment_status === "PAID" ? "PAGO ONLINE"
-    : order.pod_method ? `PAGA NA ${takeout ? "RETIRADA" : "ENTREGA"}: ${esc(order.pod_method).toUpperCase()}` : "";
-  const change = order.pod_method === "cash" && order.change_for_cents ? `<div>Troco para ${brl(order.change_for_cents)}</div>` : "";
+  const trocoTxt = order.pod_method !== "cash" ? ""
+    : order.change_for_cents
+      ? `Troco para ${brl(order.change_for_cents)} (levar ${brl(Math.max(0, order.change_for_cents - order.total_cents))})`
+      : "Nao precisa de troco";
+  const pay = order.payment_status === "PAID"
+    ? '<div class="c b">* JA PAGO - NAO COBRAR *</div><div class="c">pago online no cardapio</div>'
+    : `<div class="c b">* COBRAR DO CLIENTE *</div><div class="c big">${brl(order.total_cents)}</div>`
+      + `<div class="c">${esc(POD[order.pod_method] || "forma nao informada")}</div>`;
+  const change = trocoTxt ? `<div class="c">${trocoTxt}</div>` : "";
 
   return `<!doctype html><html><head><meta charset="utf-8"><style>
     @page { margin: 0; }
