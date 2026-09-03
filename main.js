@@ -94,6 +94,7 @@ async function printOn(order, p, cfg) {
     darkness: p.darkness || "dark",
   };
   let how = "escpos";
+  let motivo = "";
   for (let i = 0; i < copies; i++) {
     if (p.mode === "network") {
       await escpos.sendNetwork(escpos.buildReceipt(order, opts), p.ip, p.port);
@@ -104,14 +105,17 @@ async function printOn(order, p, cfg) {
         await escpos.sendPrinter(escpos.buildReceipt(order, opts), p.printerName);
         continue;
       } catch (e) {
-        // nunca deixar o pedido sem sair por causa disto: cai no caminho gráfico
-        console.warn(`[gestou-printer] "${p.label}": ESC/POS falhou (${e.message}) — caindo no modo gráfico`);
+        // nunca deixar o pedido sem sair por causa disto: cai no caminho gráfico.
+        // O MOTIVO sobe junto — sem ele, "saiu no modo gráfico" é um beco sem saída
+        // pra quem está do outro lado tentando entender por que a comanda saiu clara.
+        motivo = e.message || String(e);
+        console.warn(`[gestou-printer] "${p.label}": ESC/POS falhou (${motivo}) — caindo no modo gráfico`);
       }
     }
     await printHtmlSilent(escpos.buildReceiptHtml(order, { ...opts, offsetMm: p.offsetMm }), p.printerName, escpos.printableMm(p.width));
     how = "grafico";
   }
-  return how;
+  return { how, motivo };
 }
 
 // Imprime em TODAS as impressoras ativas (Caixa, Cozinha 1..N, Fiscal...).
@@ -268,8 +272,8 @@ ipcMain.handle("test-print", async (_e, printerId) => {
   if (printerId) {
     const p = (cfg.printers || []).find((x) => x.id === printerId);
     if (!p) throw new Error("impressora não encontrada — salve antes de testar");
-    const how = await printOn(SAMPLE, p, cfg);
-    return { ok: true, how };
+    const r = await printOn(SAMPLE, p, cfg);
+    return { ok: true, how: r.how, motivo: r.motivo };
   }
   const r = await doPrint(SAMPLE, cfg);
   if (r.fails.length) throw new Error("falha em: " + r.fails.join(" · "));

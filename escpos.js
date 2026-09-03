@@ -219,7 +219,11 @@ function buildReceiptHtml(order, { width = 80, storeName = "", offsetMm = 0, lay
     @page { margin: 0; }
     * { box-sizing: border-box; }
     html, body { width: ${mm}mm; margin: 0; padding: 0; }
-    body { margin-left: ${off}mm; padding: 1mm 1mm 4mm; font-family: 'Courier New', monospace; font-size: 12px; line-height: 1.35; color: #000; }
+    /* o cinza do modo grafico vem do ANTIALIAS: as bordas suavizadas viram pontos
+       esparsos na termica. Sem suavizado e com peso maior, o preto fecha. */
+    body { margin-left: ${off}mm; padding: 1mm 1mm 4mm; font-family: 'Courier New', monospace; font-size: 12px;
+      line-height: 1.35; color: #000; font-weight: 700;
+      -webkit-font-smoothing: none; font-smooth: never; text-rendering: geometricPrecision; }
     .c { text-align: center; } .b { font-weight: bold; } .big { font-size: 17px; font-weight: bold; }
     .line { border-top: 1px dashed #000; margin: 5px 0; }
     .row, .tot { display: flex; justify-content: space-between; gap: 6px; }
@@ -265,7 +269,11 @@ function buildKitchenReceiptHtml(order, { width = 80, offsetMm = 0, roleLabel = 
     @page { margin: 0; }
     * { box-sizing: border-box; }
     html, body { width: ${mm}mm; margin: 0; padding: 0; }
-    body { margin-left: ${off}mm; padding: 1mm 1mm 4mm; font-family: 'Courier New', monospace; font-size: 12px; line-height: 1.35; color: #000; }
+    /* o cinza do modo grafico vem do ANTIALIAS: as bordas suavizadas viram pontos
+       esparsos na termica. Sem suavizado e com peso maior, o preto fecha. */
+    body { margin-left: ${off}mm; padding: 1mm 1mm 4mm; font-family: 'Courier New', monospace; font-size: 12px;
+      line-height: 1.35; color: #000; font-weight: 700;
+      -webkit-font-smoothing: none; font-smooth: never; text-rendering: geometricPrecision; }
     .c { text-align: center; } .b { font-weight: bold; } .big { font-size: 17px; font-weight: bold; }
     .line { border-top: 1px dashed #000; margin: 5px 0; }
     .item { font-size: 16px; font-weight: bold; margin-top: 4px; }
@@ -328,6 +336,25 @@ public class GestouRaw {
 "@
 [GestouRaw]::Send($printer,[IO.File]::ReadAllBytes($path))`;
 
+// O PowerShell precisa ser chamado pelo CAMINHO ABSOLUTO: o app pode subir pelo
+// autostart do Windows com um PATH mínimo, e aí "powershell" simplesmente não é achado
+// (o erro vem como ENOENT, que não diz nada pra quem lê).
+function _powershellExe() {
+  const root = process.env.SystemRoot || process.env.windir || "C:\Windows";
+  const abs = path.join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  try { return fs.existsSync(abs) ? abs : "powershell"; } catch { return "powershell"; }
+}
+
+// O PowerShell devolve a exceção com stack trace e o caminho do .ps1 temporário. Quem
+// lê isso é o lojista na tela do app — então fica só a frase que importa.
+function _limpaErroPs(stderr) {
+  const t = String(stderr || "").trim();
+  if (!t) return "";
+  const aspas = t.match(/"([^"]{8,200})"\s*$/m) || t.match(/:\s*"([^"]{8,200})"/);
+  if (aspas) return aspas[1].trim();
+  const linhas = t.split("\n").map((l) => l.trim()).filter(Boolean);
+  return (linhas[0] || "").slice(0, 200);
+}
 function sendPrinter(buffer, printerName) {
   return new Promise((resolve, reject) => {
     if (!printerName) return reject(new Error("Nenhuma impressora selecionada."));
@@ -341,13 +368,21 @@ function sendPrinter(buffer, printerName) {
       return reject(e);
     }
     execFile(
-      "powershell",
+      _powershellExe(),
       ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", ps1, printerName, bin],
-      { windowsHide: true, timeout: 15000 },
+      // latin1: o PowerShell escreve na codepage do Windows — lendo como utf8 a
+      // mensagem chega ilegível justo quando ela é a única pista que temos
+      { windowsHide: true, timeout: 40000, encoding: "latin1" },  // Add-Type compila C#; PC de loja é lento
       (err, _stdout, stderr) => {
         try { fs.unlinkSync(bin); } catch { /* ignore */ }
         try { fs.unlinkSync(ps1); } catch { /* ignore */ }
-        if (err) return reject(new Error((stderr || err.message || "falha na impressão").toString().trim().slice(0, 200)));
+        if (err) {
+          // a mensagem tem que dizer O QUE aconteceu: é ela que aparece na tela do
+          // lojista quando a comanda cai no modo gráfico (e chega até nós num print)
+          const motivo = _limpaErroPs(stderr) || err.message || "falha na impressão";
+          const cod = err.code === "ETIMEDOUT" ? "demorou demais" : err.code ? `código ${err.code}` : "";
+          return reject(new Error([`impressora "${printerName}"`, cod, motivo].filter(Boolean).join(" · ").slice(0, 300)));
+        }
         resolve();
       },
     );

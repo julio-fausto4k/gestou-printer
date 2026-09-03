@@ -265,7 +265,12 @@
             const r = await window.gp.testPrint(p.id);
             // dizer o caminho usado é o que permite calibrar em cada cliente: se veio
             // "gráfico", o ESC/POS falhou naquela impressora e a comanda sai mais clara
-            test.textContent = r && r.how === "grafico" ? "teste ✓ (gráfico)" : "teste ✓ (nítido)";
+            const graf = r && r.how === "grafico";
+            test.textContent = graf ? "teste ✓ (gráfico)" : "teste ✓ (nítido)";
+            // e MOSTRAR o motivo: sem ele, "saiu no gráfico" não leva a lugar nenhum
+            $("cfgMsg").textContent = graf
+              ? "A impressora recusou o modo nítido" + (r.motivo ? " — " + r.motivo : "") + ". A comanda saiu no modo gráfico (mais clara)."
+              : "";
           } catch (e) { test.textContent = "erro"; $("cfgMsg").textContent = "erro no teste (" + (p.label || "impressora") + "): " + e.message; }
           setTimeout(() => { test.disabled = false; test.textContent = "Imprimir teste"; }, 2500);
         };
