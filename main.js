@@ -9,9 +9,12 @@ try { ({ autoUpdater } = require("electron-updater")); } catch { /* dev sem upda
 let win = null;
 let tray = null;
 let pollTimer = null;
-// jobs de reimpressão já impressos nesta sessão (evita repetir se o ack /done falhar)
+// jobs de reimpressão já impressos nesta sessão (evita repetir se o ack /done falhar).
+// A chave leva a LOJA junto: dois pareamentos são duas filas independentes.
 const doneJobs = new Set();
-let lastStatus = { ok: true, msg: "iniciando…" };
+let lastStatus = { ok: true, msg: "iniciando…", stores: [] };
+const storeStatus = {};   // id local da loja → { ok, msg }
+const storeOrders = {};   // id local da loja → pedidos recentes (pra lista da tela)
 
 function createWindow(show = true) {
   win = new BrowserWindow({
@@ -78,6 +81,9 @@ function printHtmlSilent(html, deviceName, widthMm) {
 }
 
 // Imprime o pedido em UMA impressora configurada (com as cópias/layout dela).
+// ctx = { storeName, multi } — a loja de onde veio o pedido. Com mais de uma loja
+// pareada, o nome dela vai IMPRESSO também na via de produção: sem isso, duas marcas
+// no mesmo balcão saem com comandas idênticas e ninguém sabe qual é qual.
 // Devolve COMO imprimiu ("escpos" | "grafico") — o teste mostra isso na tela, que é
 // como se descobre, em cada cliente, se a via boa está valendo.
 //
@@ -87,11 +93,13 @@ function printHtmlSilent(html, deviceName, widthMm) {
 // nativo usa a fonte da própria impressora, com o ponto cheio: preto sólido, igual ao
 // de qualquer outro app de pedidos. O caminho gráfico fica como reserva, porque nem
 // toda impressora instalada aceita RAW (impressora virtual, driver "Generic/Text Only").
-async function printOn(order, p, cfg) {
+async function printOn(order, p, ctx) {
   const copies = Math.max(1, Math.min(5, Number(p.copies) || 1));
+  const storeName = (ctx && ctx.storeName) || "";
   const opts = {
-    width: p.width, storeName: cfg.storeName, layout: p.layout, roleLabel: p.label,
+    width: p.width, storeName, layout: p.layout, roleLabel: p.label,
     darkness: p.darkness || "dark",
+    storeTag: ctx && ctx.multi ? storeName : "", // via de produção: de qual loja é
   };
   let how = "escpos";
   let motivo = "";
@@ -118,19 +126,36 @@ async function printOn(order, p, cfg) {
   return { how, motivo };
 }
 
-// Imprime em TODAS as impressoras ativas (Caixa, Cozinha 1..N, Fiscal...).
+// Esta impressora atende esta loja? Sem filtro (null/vazio) = todas — é o padrão, e é
+// o que resolve o caso comum: duas lojas no mesmo balcão saindo na mesma térmica.
+function printerServesStore(p, localStoreId) {
+  if (!p.stores || !p.stores.length) return true;
+  if (!localStoreId) return true; // pedido sem loja conhecida (teste): não filtra
+  return p.stores.includes(localStoreId);
+}
+
+// Imprime em TODAS as impressoras ativas da loja do pedido (Caixa, Cozinha 1..N, Fiscal).
 // auto=true filtra as que participam da impressão automática.
 // Falha PARCIAL (uma imprimiu, outra não) não lança — devolve { fails } pro status
 // avisar qual setor falhou, sem reimprimir as que deram certo no próximo ciclo.
 // Só lança quando NENHUMA imprimiu (aí o poll tenta de novo).
-async function doPrint(order, cfg, { auto = false } = {}) {
-  const printers = (cfg.printers || []).filter((p) => p && p.enabled !== false && (!auto || p.auto !== false));
-  if (!printers.length) throw new Error("nenhuma impressora ativa — configure em Impressoras");
+async function doPrint(order, cfg, { auto = false, store: st = null } = {}) {
+  const stores = cfg.stores || [];
+  const multi = stores.length > 1;
+  const sid = st ? st.id : (order && order._storeId) || null;
+  const storeName = (st && st.name) || (order && order._storeName) || cfg.storeName || "";
+  const active = (cfg.printers || []).filter((p) => p && p.enabled !== false && (!auto || p.auto !== false));
+  const printers = active.filter((p) => printerServesStore(p, sid));
+  if (!printers.length) {
+    throw new Error(active.length && sid
+      ? `nenhuma impressora configurada para ${storeName || "esta loja"} — marque a loja na impressora`
+      : "nenhuma impressora ativa — configure em Impressoras");
+  }
   const fails = [];
   let okCount = 0;
   for (const p of printers) {
     try {
-      await printOn(order, p, cfg);
+      await printOn(order, p, { storeName, multi });
       okCount++;
     } catch (e) {
       fails.push(`${p.label || "impressora"}: ${e.message}`);
@@ -141,10 +166,12 @@ async function doPrint(order, cfg, { auto = false } = {}) {
 }
 
 // ---------- API ----------
+// O token é SEMPRE explícito: cada loja pareada tem o seu, e puxar a fila com o token
+// errado traria os pedidos da loja errada.
 async function api(pathname, { method = "GET", body, token } = {}) {
   const cfg = store.load();
   const headers = { "Content-Type": "application/json" };
-  if (token || cfg.token) headers["X-Print-Token"] = token || cfg.token;
+  if (token) headers["X-Print-Token"] = token;
   const res = await fetch(cfg.apiUrl.replace(/\/$/, "") + pathname, {
     method, headers, body: body ? JSON.stringify(body) : undefined,
   });
@@ -153,84 +180,127 @@ async function api(pathname, { method = "GET", body, token } = {}) {
   return data;
 }
 
-// ---------- loop de impressão ----------
-function markPrinted(id) {
-  if (!id) return;
+// ---------- lojas ----------
+function getStore(localId) {
+  return (store.load().stores || []).find((s) => s.id === localId) || null;
+}
+
+function patchStore(localId, patch) {
   const c = store.load();
-  const ids = (c.printedIds || []).filter((x) => x !== id);
+  const stores = (c.stores || []).map((s) => (s.id === localId ? { ...s, ...patch } : s));
+  return store.save({ stores });
+}
+
+// ---------- loop de impressão ----------
+function markPrinted(localStoreId, id) {
+  if (!id) return;
+  const s = getStore(localStoreId);
+  if (!s) return;
+  const ids = (s.printedIds || []).filter((x) => x !== id);
   ids.push(id);
   while (ids.length > 500) ids.shift();
-  store.save({ printedIds: ids });
+  patchStore(localStoreId, { printedIds: ids });
+}
+
+// Um ciclo de UMA loja. Erro aqui não derruba as outras lojas (o poll captura).
+async function pollStore(st) {
+  const data = await api("/print/pending?after_id=0&limit=30", { token: st.token });
+  const name = data.store_name || st.name;
+  const sid = data.store_id == null ? st.storeId : Number(data.store_id);
+  if (name !== st.name || sid !== st.storeId) patchStore(st.id, { name, storeId: sid });
+
+  const orders = (data.orders || []).slice().sort((a, b) => a.id - b.id); // asc
+  // a lista da tela mistura as lojas — cada pedido carrega de qual veio
+  storeOrders[st.id] = orders.slice().reverse().map((o) => ({ ...o, _storeId: st.id, _storeName: name }));
+
+  // 1º ciclo DESTA loja: marca o histórico como já impresso — pedido antigo (ou já
+  // aceito antes de parear) não sai de novo; só fica em aberto o que ainda aguarda
+  // aceite (PLACED). É por loja: parear a 2ª não pode cuspir o histórico dela.
+  let cur = getStore(st.id);
+  if (!cur) return null;
+  if (!cur.printedSeeded) {
+    const hist = orders.filter((o) => o.status !== "PLACED" || o.id <= (cur.lastPrintedId || 0)).map((o) => o.id);
+    patchStore(st.id, { printedIds: [...new Set([...(cur.printedIds || []), ...hist])], printedSeeded: true });
+    cur = getStore(st.id);
+  }
+
+  // Falhas parciais do ciclo (uma impressora imprimiu, outra não): não bloqueiam
+  // o pedido (não reimprime as que deram certo), mas aparecem no status.
+  const partialFails = [];
+
+  // Reimpressões pedidas no PAINEL (botão Imprimir): sempre imprime, independente
+  // do modo automático e do dedupe — o lojista pediu explicitamente. Ack via /done.
+  for (const j of data.jobs || []) {
+    const key = st.id + ":" + (j && j.job_id);
+    if (!j || !j.order || doneJobs.has(key)) continue;
+    const r = await doPrint({ ...j.order, _storeId: st.id, _storeName: name }, store.load(), { store: getStore(st.id) });
+    partialFails.push(...r.fails);
+    doneJobs.add(key); // não repete nem se o ack falhar (guarda em memória)
+    api(`/print/jobs/${j.job_id}/done`, { method: "POST", body: {}, token: st.token }).catch(() => {});
+  }
+
+  const printed = new Set(cur.printedIds || []);
+  const mode = store.load().autoMode || "accepted";
+  // "accepted": imprime quando o pedido SAI de Recebidos (a loja aceitou) — inclui
+  // pedidos de balcão/PDV que já nascem confirmados. "arrival": imprime na chegada.
+  const fila = mode === "off"
+    ? []
+    : orders.filter((o) => !printed.has(o.id) && (mode === "arrival" || o.status !== "PLACED"));
+  for (const o of fila) {
+    const r = await doPrint({ ...o, _storeId: st.id, _storeName: name }, store.load(), { auto: true, store: getStore(st.id) });
+    partialFails.push(...r.fails);
+    markPrinted(st.id, o.id);
+  }
+
+  return { name, partialFails };
 }
 
 async function poll() {
-  const cfg = store.load();
-  if (!cfg.token) { lastStatus = { ok: false, msg: "não pareado" }; pushStatus(); return; }
-  try {
-    const data = await api("/print/pending?after_id=0&limit=30");
-    if (data.store_name && data.store_name !== cfg.storeName) store.save({ storeName: data.store_name });
-    const orders = (data.orders || []).slice().sort((a, b) => a.id - b.id); // asc
-
-    // 1º ciclo desta instalação/pareamento: marca o histórico como já impresso —
-    // pedido antigo (ou já aceito antes do update) não sai de novo; só fica em aberto
-    // o que ainda está aguardando aceite (PLACED).
-    let c = store.load();
-    if (!c.printedSeeded) {
-      const hist = orders.filter((o) => o.status !== "PLACED" || o.id <= (c.lastPrintedId || 0)).map((o) => o.id);
-      c = store.save({ printedIds: [...new Set([...(c.printedIds || []), ...hist])], printedSeeded: true });
-    }
-
-    // Falhas parciais do ciclo (uma impressora imprimiu, outra não): não bloqueiam
-    // o pedido (não reimprime as que deram certo), mas aparecem no status.
-    let partialFails = [];
-
-    // Reimpressões pedidas no PAINEL (botão Imprimir): sempre imprime, independente
-    // do modo automático e do dedupe — o lojista pediu explicitamente. Ack via /done.
-    for (const j of data.jobs || []) {
-      if (!j || !j.order || doneJobs.has(j.job_id)) continue;
-      try {
-        const r = await doPrint(j.order, store.load());
-        partialFails.push(...r.fails);
-        doneJobs.add(j.job_id); // não repete nem se o ack falhar (guarda em memória)
-        api(`/print/jobs/${j.job_id}/done`, { method: "POST", body: {} }).catch(() => {});
-      } catch (e) {
-        lastStatus = { ok: false, msg: "erro ao imprimir: " + e.message };
-        pushStatus();
-        return; // tenta de novo no próximo ciclo
-      }
-    }
-
-    const printed = new Set(c.printedIds || []);
-    const mode = c.autoMode || "accepted";
-    // "accepted": imprime quando o pedido SAI de Recebidos (a loja aceitou) — inclui
-    // pedidos de balcão/PDV que já nascem confirmados. "arrival": imprime na chegada.
-    const fila = mode === "off"
-      ? []
-      : orders.filter((o) => !printed.has(o.id) && (mode === "arrival" || o.status !== "PLACED"));
-    for (const o of fila) {
-      try {
-        const r = await doPrint(o, store.load(), { auto: true });
-        partialFails.push(...r.fails);
-        markPrinted(o.id);
-      } catch (e) {
-        lastStatus = { ok: false, msg: "erro ao imprimir: " + e.message };
-        pushStatus();
-        return; // para; tenta de novo no próximo ciclo (não pula pedido)
-      }
-    }
-    lastStatus = partialFails.length
-      ? { ok: false, msg: "impresso com falha em: " + [...new Set(partialFails)].join(" · ") }
-      : { ok: true, msg: `conectado · ${data.store_name || ""}` };
-    if (win && !win.isDestroyed()) win.webContents.send("orders", orders.slice().reverse()); // desc p/ UI
-    pushStatus();
-  } catch (e) {
-    lastStatus = { ok: false, msg: e.message };
-    pushStatus();
+  const stores = store.load().stores || [];
+  if (!stores.length) {
+    for (const k of Object.keys(storeStatus)) delete storeStatus[k];
+    for (const k of Object.keys(storeOrders)) delete storeOrders[k];
+    lastStatus = { ok: false, msg: "não pareado", stores: [] };
+    pushStatus(); pushOrders();
+    return;
   }
+  const live = new Set(stores.map((s) => s.id));
+  for (const k of Object.keys(storeStatus)) if (!live.has(k)) delete storeStatus[k];
+  for (const k of Object.keys(storeOrders)) if (!live.has(k)) delete storeOrders[k];
+
+  for (const st of stores) {
+    try {
+      const r = await pollStore(st);
+      storeStatus[st.id] = r && r.partialFails.length
+        ? { ok: false, msg: "impresso com falha em: " + [...new Set(r.partialFails)].join(" · ") }
+        : { ok: true, msg: "conectado" };
+    } catch (e) {
+      // erro de impressão para NESTA loja (tenta de novo no próximo ciclo, sem pular
+      // pedido); as outras lojas seguem imprimindo normalmente.
+      storeStatus[st.id] = { ok: false, msg: e.message };
+    }
+  }
+
+  const list = stores.map((s) => ({ id: s.id, name: s.name, ...(storeStatus[s.id] || { ok: false, msg: "aguardando…" }) }));
+  const bad = list.filter((s) => !s.ok);
+  lastStatus = bad.length
+    ? { ok: false, msg: list.length > 1 ? `${bad[0].name}: ${bad[0].msg}` : bad[0].msg, stores: list }
+    : { ok: true, msg: list.length > 1 ? `conectado · ${list.length} lojas` : `conectado · ${list[0].name}`, stores: list };
+  pushOrders();
+  pushStatus();
 }
 
 function pushStatus() {
   if (win && !win.isDestroyed()) win.webContents.send("status", lastStatus);
+}
+
+// Lista única com os pedidos de todas as lojas, do mais novo pro mais antigo.
+function pushOrders() {
+  if (!win || win.isDestroyed()) return;
+  const all = [];
+  for (const k of Object.keys(storeOrders)) all.push(...(storeOrders[k] || []));
+  all.sort((a, b) => new Date(b.created_at || 0) - new Date(a.created_at || 0) || b.id - a.id);
+  win.webContents.send("orders", all.slice(0, 40));
 }
 
 function startPolling() {
@@ -240,10 +310,16 @@ function startPolling() {
 }
 
 // ---------- IPC ----------
-ipcMain.handle("get-config", () => {
-  const c = store.load();
-  return { ...c, token: c.token ? "•••" : null, paired: !!c.token, version: app.getVersion() }; // não expõe o token cru
-});
+// Nunca expõe os tokens das lojas ao renderer.
+function publicConfig(c) {
+  const out = { ...c };
+  delete out.token;
+  out.stores = (c.stores || []).map((s) => ({ id: s.id, name: s.name }));
+  out.paired = (c.stores || []).length > 0;
+  return out;
+}
+
+ipcMain.handle("get-config", () => ({ ...publicConfig(store.load()), version: app.getVersion() }));
 ipcMain.handle("save-config", (_e, patch) => {
   const allowed = ["printers", "autoMode", "apiUrl", "autostart"];
   const clean = {};
@@ -253,26 +329,57 @@ ipcMain.handle("save-config", (_e, patch) => {
   if ("printers" in clean && !Array.isArray(clean.printers)) delete clean.printers;
   const c = store.save(clean); // store.save sanitiza cada impressora
   if ("autostart" in clean) applyAutostart(clean.autostart);
-  return { ok: true, config: { ...c, token: c.token ? "•••" : null, paired: !!c.token } };
+  return { ok: true, config: publicConfig(c) };
 });
 ipcMain.handle("list-printers", () => escpos.listPrinters());
 ipcMain.handle("pair", async (_e, code) => {
   const data = await api("/print/claim", { method: "POST", body: { code: String(code).trim().toUpperCase(), name: os.hostname() } });
-  // ao parear, zera o controle: o 1º ciclo do poll marca o histórico como já impresso
-  // e só sai comanda de pedido daqui pra frente
-  store.save({ token: data.token, storeName: data.store_name, printedIds: [], printedSeeded: false, lastPrintedId: 0 });
+  const c = store.load();
+  const stores = (c.stores || []).slice();
+  const sid = data.store_id == null ? null : Number(data.store_id);
+  // MESMA loja pareada de novo (código novo porque o antigo foi revogado): troca o
+  // token na linha que já existe. Criar uma 2ª linha faria cada pedido sair DUAS vezes.
+  const i = stores.findIndex((s) => (sid != null && s.storeId === sid) || (sid == null && s.name === data.store_name));
+  if (i >= 0) {
+    stores[i] = { ...stores[i], token: data.token, name: data.store_name, storeId: sid };
+  } else {
+    // loja nova: o 1º ciclo do poll marca o histórico DELA como já impresso e só sai
+    // comanda de pedido daqui pra frente
+    stores.push({
+      id: store.newId("s"), storeId: sid, token: data.token, name: data.store_name,
+      printedIds: [], printedSeeded: false, lastPrintedId: 0,
+    });
+  }
+  store.save({ stores });
   startPolling();
-  return { ok: true, store_name: data.store_name };
+  return { ok: true, store_name: data.store_name, already: i >= 0 };
 });
-ipcMain.handle("unpair", () => { store.save({ token: null, storeName: null, printedIds: [], printedSeeded: false, lastPrintedId: 0 }); return { ok: true }; });
+ipcMain.handle("unpair", (_e, localStoreId) => {
+  const c = store.load();
+  const stores = (c.stores || []).filter((s) => !localStoreId || s.id !== localStoreId);
+  // tira a loja removida do filtro das impressoras; ficando sem nenhuma, volta a
+  // "todas" — impressora com filtro órfão nunca imprimiria nada, em silêncio
+  const printers = (c.printers || []).map((p) => {
+    if (!p.stores || !p.stores.length) return p;
+    const rest = p.stores.filter((id) => id !== localStoreId);
+    return { ...p, stores: rest.length ? rest : null };
+  });
+  store.save({ stores, printers, ...(stores.length ? {} : { token: null, storeName: null }) });
+  delete storeStatus[localStoreId];
+  delete storeOrders[localStoreId];
+  poll();
+  return { ok: true };
+});
 // Teste: com printerId testa SÓ aquela impressora (mesmo desativada — pra calibrar);
 // sem id, testa todas as ativas.
 ipcMain.handle("test-print", async (_e, printerId) => {
   const cfg = store.load();
+  const first = (cfg.stores || [])[0] || null;
+  const ctx = { storeName: (first && first.name) || "Loja de Teste", multi: (cfg.stores || []).length > 1 };
   if (printerId) {
     const p = (cfg.printers || []).find((x) => x.id === printerId);
     if (!p) throw new Error("impressora não encontrada — salve antes de testar");
-    const r = await printOn(SAMPLE, p, cfg);
+    const r = await printOn(SAMPLE, p, ctx);
     return { ok: true, how: r.how, motivo: r.motivo };
   }
   const r = await doPrint(SAMPLE, cfg);
@@ -280,8 +387,10 @@ ipcMain.handle("test-print", async (_e, printerId) => {
   return { ok: true };
 });
 ipcMain.handle("print-order", async (_e, order) => {
-  const r = await doPrint(order, store.load());
-  markPrinted(order.id); // impresso na mão não sai de novo quando o pedido for aceito
+  const cfg = store.load();
+  const st = (cfg.stores || []).find((s) => s.id === order._storeId) || null;
+  const r = await doPrint(order, cfg, { store: st });
+  if (st) markPrinted(st.id, order.id); // impresso na mão não sai de novo quando o pedido for aceito
   if (r.fails.length) throw new Error("falha em: " + r.fails.join(" · "));
   return { ok: true };
 });

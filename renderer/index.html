@@ -38,6 +38,9 @@
     .pchecks { display:flex; gap:16px; margin-top:10px; flex-wrap:wrap; }
     .pchecks label { display:flex; align-items:center; gap:6px; margin:0; color:var(--tx); font-size:13px; cursor:pointer; }
     .pchecks input { width:auto; accent-color:var(--acc); }
+    .st { display:flex; align-items:center; gap:10px; border:1px solid var(--line); border-radius:10px; padding:10px 12px; margin-top:8px; background:#12151c; }
+    .st .dot { flex:0 0 auto; }
+    .stores-hint { border-top:1px dashed var(--line); margin-top:12px; padding-top:12px; }
   </style>
 </head>
 <body>
@@ -49,28 +52,26 @@
       <div class="status"><span id="dot" class="dot"></span><span id="statusMsg">carregando…</span></div>
     </div>
 
-    <!-- Pareamento -->
+    <!-- Lojas -->
     <div class="card" id="pairCard">
-      <h2>1. Parear com a loja</h2>
-      <div id="notPaired">
-        <div class="muted">No painel do gestou → Configurações → Pedidos → <b>Gestou. Printer</b> → gere o código e cole aqui.</div>
+      <h2>1. Lojas conectadas</h2>
+      <div id="storesList"></div>
+      <div class="stores-hint">
+        <div class="muted">No painel do gestou → Configurações → Pedidos → <b>Gestou. Printer</b> → gere o código e cole aqui.<br>
+          <b>Duas lojas no mesmo lugar?</b> Gere um código em <b>cada uma</b> e conecte as duas aqui — os pedidos de todas saem nesta mesma impressora, com o nome da loja na comanda.</div>
         <label>Código de pareamento</label>
         <div class="row">
           <input id="code" placeholder="Ex.: ABC123" maxlength="12" style="text-transform:uppercase" />
-          <button id="pairBtn" style="flex:0 0 auto">Parear</button>
+          <button id="pairBtn" style="flex:0 0 auto">Conectar loja</button>
         </div>
         <div id="pairErr" class="bad-txt" style="margin-top:8px;font-size:12px"></div>
-      </div>
-      <div id="paired" class="hidden">
-        <div>Conectado à loja: <b id="storeName">—</b></div>
-        <button class="ghost" id="unpairBtn" style="margin-top:10px">Desconectar este computador</button>
       </div>
     </div>
 
     <!-- Impressoras -->
     <div class="card">
       <h2>2. Impressoras</h2>
-      <div class="muted" style="margin-bottom:8px">Configure uma impressora por setor — <b>Caixa</b>, <b>Cozinha 1, 2, 3…</b>, <b>Bar</b>, <b>Fiscal</b>. Cada pedido sai em todas as impressoras ativas, cada uma com sua via.</div>
+      <div class="muted" style="margin-bottom:8px">Configure uma impressora por setor — <b>Caixa</b>, <b>Cozinha 1, 2, 3…</b>, <b>Bar</b>, <b>Fiscal</b>. Cada pedido sai em todas as impressoras ativas, cada uma com sua via. Com mais de uma loja conectada, dá pra escolher quais lojas saem em cada impressora.</div>
       <div id="printersList"></div>
       <button class="ghost" id="addPrinterBtn" style="margin-top:10px;width:100%">+ Adicionar impressora</button>
       <datalist id="roleList">
@@ -123,6 +124,8 @@
     let ORDERS = [];
     let PRINTERS = [];      // config local das impressoras (salva no botão Salvar)
     let SYS_PRINTERS = [];  // impressoras instaladas no Windows
+    let STORES = [];        // lojas conectadas [{id,name}]
+    let STSTATUS = {};      // id da loja → {ok,msg} (vem do status a cada ciclo)
 
     function money(c){ return "R$ " + (Number(c||0)/100).toFixed(2).replace(".",","); }
     function uid(){ return "p" + Date.now().toString(36) + Math.floor(Math.random()*1e4).toString(36); }
@@ -131,13 +134,41 @@
       const c = await window.gp.getConfig();
       if (c.version) $("ver").textContent = "v" + c.version;
       PRINTERS = (c.printers || []).map((p) => ({ ...p }));
+      STORES = c.stores || [];
       $("autoMode").value = c.autoMode || "accepted";
       $("autostart").checked = c.autostart !== false;
-      $("notPaired").classList.toggle("hidden", !!c.paired);
-      $("paired").classList.toggle("hidden", !c.paired);
-      $("storeName").textContent = c.storeName || "—";
       SYS_PRINTERS = await window.gp.listPrinters();
+      renderStores();
       renderPrinters();
+    }
+
+    function renderStores(){
+      const box = $("storesList");
+      box.innerHTML = "";
+      if (!STORES.length) {
+        const d = document.createElement("div");
+        d.className = "muted";
+        d.textContent = "Nenhuma loja conectada ainda \u2014 cole o c\u00f3digo abaixo.";
+        box.appendChild(d);
+        return;
+      }
+      STORES.forEach((s) => {
+        const st = STSTATUS[s.id] || {};
+        const row = document.createElement("div"); row.className = "st";
+        const dot = document.createElement("span"); dot.className = "dot" + (st.ok ? " ok" : "");
+        const info = document.createElement("div"); info.style.flex = "1"; info.style.minWidth = "0";
+        const nm = document.createElement("div"); nm.textContent = s.name || "Loja"; nm.style.fontWeight = "700";
+        const msg = document.createElement("div"); msg.className = "muted"; msg.textContent = st.msg || "aguardando\u2026";
+        info.appendChild(nm); info.appendChild(msg);
+        const del = document.createElement("button"); del.className = "pdel"; del.textContent = "Desconectar";
+        del.onclick = async () => {
+          if (!confirm("Desconectar \"" + (s.name || "esta loja") + "\" deste computador? Os pedidos dela param de sair aqui.")) return;
+          await window.gp.unpair(s.id);
+          await refreshConfig();
+        };
+        row.appendChild(dot); row.appendChild(info); row.appendChild(del);
+        box.appendChild(row);
+      });
     }
 
     // monta um <select>/campo sem innerHTML com valor do usuário (evita quebra com aspas)
@@ -277,6 +308,32 @@
         checks.appendChild(test);
         card.appendChild(checks);
 
+        // Com 2+ lojas no mesmo computador: quais delas saem NESTA impressora.
+        // Padrão = todas (é o caso comum: duas marcas no mesmo balcão, uma térmica só).
+        if (STORES.length > 1) {
+          const srow = document.createElement("div"); srow.className = "pchecks"; srow.style.marginTop = "8px";
+          const cap = document.createElement("span"); cap.className = "muted"; cap.textContent = "Imprime os pedidos de:";
+          srow.appendChild(cap);
+          STORES.forEach((s) => {
+            const on = !p.stores || !p.stores.length || p.stores.includes(s.id);
+            srow.appendChild(mkCheck(s.name || "Loja", on, (v) => {
+              const cur = (!p.stores || !p.stores.length) ? STORES.map((x) => x.id) : p.stores.slice();
+              const next = v ? [...new Set([...cur, s.id])] : cur.filter((id) => id !== s.id);
+              if (!next.length) {
+                // impressora sem nenhuma loja nunca imprimiria nada, e isso sumiria em
+                // silêncio — melhor desativar a impressora de propósito, no "Ativa"
+                alert("Deixe ao menos uma loja marcada. Para desligar esta impressora, desmarque \"Ativa\".");
+                renderPrinters();
+                return;
+              }
+              // todas marcadas volta a \"todas\": loja nova pareada depois já entra sozinha
+              p.stores = next.length === STORES.length ? null : next;
+              renderPrinters();
+            }));
+          });
+          card.appendChild(srow);
+        }
+
         box.appendChild(card);
       });
     }
@@ -311,13 +368,15 @@
       const code = $("code").value.trim();
       if (!code) return;
       $("pairBtn").disabled = true;
-      try { const r = await window.gp.pair(code); $("storeName").textContent = r.store_name; await refreshConfig(); }
+      try {
+        const r = await window.gp.pair(code);
+        $("code").value = "";
+        await refreshConfig();
+        $("cfgMsg").textContent = (r.already ? "Reconectado à loja " : "Loja conectada: ") + r.store_name;
+        setTimeout(() => $("cfgMsg").textContent = "", 4000);
+      }
       catch (e) { $("pairErr").textContent = e.message || "Falha ao parear."; }
       finally { $("pairBtn").disabled = false; }
-    };
-    $("unpairBtn").onclick = async () => {
-      if (!confirm("Desconectar este computador da loja?")) return;
-      await window.gp.unpair(); await refreshConfig();
     };
     $("saveBtn").onclick = () => saveAll();
 
@@ -325,6 +384,11 @@
       $("dot").classList.toggle("ok", !!s.ok);
       $("statusMsg").textContent = s.msg;
       $("statusMsg").className = s.ok ? "ok-txt" : "bad-txt";
+      STSTATUS = {};
+      for (const st of s.stores || []) STSTATUS[st.id] = { ok: st.ok, msg: st.msg };
+      // o nome da loja pode ter mudado no painel — o status traz o atual
+      if ((s.stores || []).length) STORES = s.stores.map((x) => ({ id: x.id, name: x.name }));
+      renderStores();
     });
     window.gp.onOrders((orders) => {
       ORDERS = orders || [];
@@ -332,7 +396,21 @@
       for (const o of ORDERS) {
         const div = document.createElement("div");
         div.className = "ord";
-        div.innerHTML = `<div><b>${o.code}</b> · ${o.customer_name||""} <small>${o.channel==="ONLINE_PICKUP"?"retirada":"entrega"} · ${money(o.total_cents)}</small></div>`;
+        const info = document.createElement("div"); info.style.minWidth = "0";
+        const top = document.createElement("div");
+        const code = document.createElement("b"); code.textContent = o.code || "";
+        top.appendChild(code);
+        top.appendChild(document.createTextNode(" · " + (o.customer_name || "") + " "));
+        const meta = document.createElement("small");
+        meta.textContent = (o.channel === "ONLINE_PICKUP" ? "retirada" : "entrega") + " · " + money(o.total_cents);
+        top.appendChild(meta);
+        info.appendChild(top);
+        // com duas lojas a lista mistura as duas: dizer de qual é cada pedido
+        if (STORES.length > 1 && o._storeName) {
+          const tag = document.createElement("div"); tag.className = "muted"; tag.textContent = o._storeName;
+          info.appendChild(tag);
+        }
+        div.appendChild(info);
         const btn = document.createElement("button");
         btn.className = "ghost"; btn.textContent = "Imprimir";
         btn.onclick = async () => { btn.disabled=true; btn.textContent="…"; try{ await window.gp.printOrder(o); btn.textContent="✓"; }catch(e){ btn.textContent="erro"; } setTimeout(()=>{btn.disabled=false;btn.textContent="Imprimir";},1500); };

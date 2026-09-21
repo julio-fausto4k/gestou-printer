@@ -84,8 +84,8 @@ class Doc {
   toBuffer() { this.raw(CUT); return Buffer.concat(this.buf.map((b) => (Buffer.isBuffer(b) ? b : Buffer.from(b)))); }
 }
 
-function buildReceipt(order, { width = 80, storeName = "", layout = "full", roleLabel = "", darkness = "dark" } = {}) {
-  if (layout === "kitchen") return buildKitchenReceipt(order, { width, roleLabel, darkness });
+function buildReceipt(order, { width = 80, storeName = "", layout = "full", roleLabel = "", darkness = "dark", storeTag = "" } = {}) {
+  if (layout === "kitchen") return buildKitchenReceipt(order, { width, roleLabel, darkness, storeTag });
   const d = new Doc(width, darkness);
   d.raw(ALIGN_C).raw(BOLD_ON).raw(BIG_ON).text(storeName || order.store_name || "Pedido").nl().raw(BIG_OFF).raw(BOLD_OFF);
   d.raw(BOLD_ON).text(`PEDIDO ${order.code || ""}`).nl().raw(BOLD_OFF);
@@ -143,10 +143,13 @@ function buildReceipt(order, { width = 80, storeName = "", layout = "full", role
 
 // Via de PRODUÇÃO (cozinha/bar): sem preços nem pagamento — só o que a estação
 // precisa pra montar o pedido, em letra grande.
-function buildKitchenReceipt(order, { width = 80, roleLabel = "", darkness = "dark" } = {}) {
+function buildKitchenReceipt(order, { width = 80, roleLabel = "", darkness = "dark", storeTag = "" } = {}) {
   const d = new Doc(width, darkness);
   d.raw(ALIGN_C).raw(BOLD_ON).raw(BIG_ON).text(roleLabel || "COZINHA").nl();
   d.text(`PEDIDO ${order.code || ""}`).nl().raw(BIG_OFF).raw(BOLD_OFF);
+  // com DUAS lojas na mesma impressora, a via de producao TEM que dizer de qual
+  // loja e o pedido - sem isso as duas marcas saem com comandas identicas
+  if (storeTag) d.raw(BOLD_ON).text(storeTag).nl().raw(BOLD_OFF);
   try { d.text(new Date(order.created_at).toLocaleString("pt-BR")).nl(); } catch { /* ignore */ }
   d.raw(ALIGN_L).line();
 
@@ -179,8 +182,8 @@ function esc(s) { return String(s ?? "").replace(/&/g, "&amp;").replace(/</g, "&
 // largura IMPRIMÍVEL (não a do papel): 58mm de papel = ~48mm imprimíveis; 80mm = ~72mm
 function printableMm(width) { return width === 58 ? 48 : 72; }
 
-function buildReceiptHtml(order, { width = 80, storeName = "", offsetMm = 0, layout = "full", roleLabel = "" } = {}) {
-  if (layout === "kitchen") return buildKitchenReceiptHtml(order, { width, offsetMm, roleLabel });
+function buildReceiptHtml(order, { width = 80, storeName = "", offsetMm = 0, layout = "full", roleLabel = "", storeTag = "" } = {}) {
+  if (layout === "kitchen") return buildKitchenReceiptHtml(order, { width, offsetMm, roleLabel, storeTag });
   const mm = printableMm(width);
   const off = Number(offsetMm) || 0; // negativo = empurra p/ esquerda
   const takeout = order.channel === "ONLINE_PICKUP";
@@ -252,7 +255,7 @@ function buildReceiptHtml(order, { width = 80, storeName = "", offsetMm = 0, lay
 
 // Via de PRODUÇÃO em HTML (cozinha/bar via driver do Windows): sem preços,
 // itens em letra grande — só o que a estação precisa pra montar o pedido.
-function buildKitchenReceiptHtml(order, { width = 80, offsetMm = 0, roleLabel = "" } = {}) {
+function buildKitchenReceiptHtml(order, { width = 80, offsetMm = 0, roleLabel = "", storeTag = "" } = {}) {
   const mm = printableMm(width);
   const off = Number(offsetMm) || 0;
   const takeout = order.channel === "ONLINE_PICKUP";
@@ -282,6 +285,7 @@ function buildKitchenReceiptHtml(order, { width = 80, offsetMm = 0, roleLabel = 
   </style></head><body>
     <div class="c big">${esc(roleLabel || "COZINHA")}</div>
     <div class="c big">PEDIDO ${esc(order.code || "")}</div>
+    ${storeTag ? `<div class="c b">${esc(storeTag)}</div>` : ""}
     ${dt ? `<div class="c">${esc(dt)}</div>` : ""}
     <div class="line"></div>
     <div class="b">${takeout ? "RETIRADA NA LOJA" : "ENTREGA"}</div>

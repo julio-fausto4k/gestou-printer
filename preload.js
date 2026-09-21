@@ -5,7 +5,7 @@ contextBridge.exposeInMainWorld("gp", {
   saveConfig: (patch) => ipcRenderer.invoke("save-config", patch),
   listPrinters: () => ipcRenderer.invoke("list-printers"),
   pair: (code) => ipcRenderer.invoke("pair", code),
-  unpair: () => ipcRenderer.invoke("unpair"),
+  unpair: (storeId) => ipcRenderer.invoke("unpair", storeId),
   testPrint: (printerId) => ipcRenderer.invoke("test-print", printerId),
   printOrder: (order) => ipcRenderer.invoke("print-order", order),
   onStatus: (cb) => ipcRenderer.on("status", (_e, s) => cb(s)),
