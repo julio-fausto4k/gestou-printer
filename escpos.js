@@ -32,7 +32,12 @@ function darknessCmds(level) {
 }
 const ALIGN_L = [ESC, 0x61, 0], ALIGN_C = [ESC, 0x61, 1];
 const BOLD_ON = [ESC, 0x45, 1], BOLD_OFF = [ESC, 0x45, 0];
+// GS ! n: bits 4-6 = largura, bits 0-2 = altura.
+//  BIG  (0x11) = largura E altura dobradas -> le de longe, mas cabe METADE das colunas.
+//  TALL (0x01) = so a ALTURA dobra -> letra alta e legivel SEM perder coluna nenhuma,
+//  que e o que faz o nome do item caber numa linha em vez de virar sopa de 3 linhas.
 const BIG_ON = [GS, 0x21, 0x11], BIG_OFF = [GS, 0x21, 0x00];
+const TALL_ON = [GS, 0x21, 0x01], TALL_OFF = [GS, 0x21, 0x00];
 const CUT = [GS, 0x56, 66, 0]; // corte parcial com avanço
 
 function cols(width) { return width === 58 ? 32 : 48; }
@@ -42,6 +47,30 @@ function ascii(s) {
   return String(s ?? "").normalize("NFD").replace(/[̀-ͯ]/g, "").replace(/[^\x00-\x7f]/g, "");
 }
 function brl(c) { return "R$ " + (Number(c || 0) / 100).toFixed(2).replace(".", ","); }
+
+// Quebra por PALAVRA. Cortar no meio da palavra ("1x Combo Ryo (11 Pec" / "as + Temaki")
+// e o que mais atrapalha quem le a comanda correndo na cozinha.
+const NOBREAK = ""; // marcador interno: espaco que NAO pode virar quebra de linha
+function wordWrap(s, max) {
+  const out = [];
+  let line = "";
+  // "R$ 200,00" e UM token: sem isso a quebra separava o R$ do valor e a comanda saia
+  // com "Troco para R$" numa linha e "59,40)" na outra — o mesmo defeito do preco.
+  const src = String(s ?? "").replace(/R\$\s+/g, "R$" + NOBREAK);
+  for (const w of src.split(/\s+/).filter(Boolean)) {
+    let word = w;
+    while (word.length > max) {           // palavra maior que a linha inteira: corta mesmo
+      if (line) { out.push(line); line = ""; }
+      out.push(word.slice(0, max));
+      word = word.slice(max);
+    }
+    if (!line) line = word;
+    else if (line.length + 1 + word.length <= max) line += " " + word;
+    else { out.push(line); line = word; }
+  }
+  if (line) out.push(line);
+  return (out.length ? out : [""]).map((l) => l.split(NOBREAK).join(" "));
+}
 
 // forma de pagamento em portugues (a comanda saia com o codigo cru: "PAGA NA ENTREGA: CASH")
 const POD = { cash: "Dinheiro", credit: "Cartao de credito", debit: "Cartao de debito", pix: "Pix na entrega" };
@@ -57,6 +86,15 @@ class Doc {
   nl(n = 1) { for (let i = 0; i < n; i++) this.buf.push(Buffer.from("\n", "latin1")); return this; }
   line(ch = "-") { return this.text(ch.repeat(this.w)).nl(); }
   center(s) { this.raw(ALIGN_C).text(s).nl().raw(ALIGN_L); return this; }
+  // centrado com quebra: a linha do troco ("Troco para R$ 200,00 (levar R$ 59,40)" = 38
+  // caracteres) estourava as 32 colunas do papel de 58mm e a impressora quebrava onde
+  // queria — inclusive no meio do valor.
+  centerWrap(s) {
+    this.raw(ALIGN_C);
+    for (const l of wordWrap(ascii(s), this.w)) this.text(l).nl();
+    this.raw(ALIGN_L);
+    return this;
+  }
   // esquerda + direita na mesma linha (quebra a esquerda se não couber)
   lr(left, right) {
     left = ascii(left); right = ascii(right);
@@ -75,12 +113,30 @@ class Doc {
     return this;
   }
   wrap(s, indent = "") {
-    s = ascii(s);
-    const max = this.w - indent.length;
-    while (s.length > max) { this.text(indent + s.slice(0, max)).nl(); s = s.slice(max); }
-    if (s) this.text(indent + s).nl();
+    const max = Math.max(4, this.w - indent.length);
+    for (const l of wordWrap(ascii(s), max)) this.text(indent + l).nl();
     return this;
   }
+  // Item da comanda: NOME em altura dupla (o que o operador procura primeiro) e o preco
+  // na mesma linha quando cabe; quando nao cabe, embaixo e alinhado a direita — no mesmo
+  // tamanho, porque misturar tamanhos na mesma linha depende da impressora.
+  item(label, price = "") {
+    const lines = wordWrap(ascii(label), this.w);
+    const last = lines[lines.length - 1];
+    const cabe = price && last.length + 2 + price.length <= this.w;
+    this.raw(BOLD_ON).raw(TALL_ON);
+    lines.forEach((l, i) => {
+      const ultima = i === lines.length - 1;
+      if (ultima && cabe) this.text(l + " ".repeat(this.w - l.length - price.length) + price).nl();
+      else this.text(l).nl();
+    });
+    if (price && !cabe) this.text(" ".repeat(Math.max(0, this.w - price.length)) + price).nl();
+    this.raw(TALL_OFF).raw(BOLD_OFF);
+    return this;
+  }
+  // separador ENTRE itens (nao depois do ultimo): e o respiro que faz a lista ser lida
+  // como uma lista, em vez de um bloco de texto corrido
+  sep() { return this.text("  " + "-".repeat(Math.min(14, Math.max(6, this.w - 4)))).nl(); }
   toBuffer() { this.raw(CUT); return Buffer.concat(this.buf.map((b) => (Buffer.isBuffer(b) ? b : Buffer.from(b)))); }
 }
 
@@ -94,22 +150,30 @@ function buildReceipt(order, { width = 80, storeName = "", layout = "full", role
 
   const takeout = order.channel === "ONLINE_PICKUP";
   d.raw(BOLD_ON).text(takeout ? "RETIRADA NA LOJA" : "ENTREGA").nl().raw(BOLD_OFF);
-  if (order.customer_name) d.text(order.customer_name).nl();
-  if (order.customer_phone) d.text(order.customer_phone).nl();
+  if (order.customer_name) d.raw(BOLD_ON).wrap(order.customer_name).raw(BOLD_OFF);
+  if (order.customer_phone) d.raw(BOLD_ON).text(order.customer_phone).nl().raw(BOLD_OFF);
 
   if (!takeout && order.address) {
+    // endereco e a informacao critica da via de entrega: cada parte na sua linha, em
+    // destaque. Junto tudo numa linha so, o complemento virava orfao no fim da quebra.
     const a = order.address;
-    d.wrap(`${a.street || ""}, ${a.number || ""}${a.complement ? " - " + a.complement : ""}`);
-    if (a.neighborhood) d.text(a.neighborhood).nl();
+    d.raw(BOLD_ON);
+    d.wrap(`${a.street || ""}, ${a.number || ""}`);
+    if (a.complement) d.wrap(`Compl.: ${a.complement}`);
+    if (a.neighborhood) d.wrap(a.neighborhood);
+    d.raw(BOLD_OFF);
     if (a.reference) d.wrap(`Ref: ${a.reference}`);
   }
   d.line();
 
-  for (const it of order.items || []) {
-    d.lr(`${it.qty}x ${it.product_name}`, brl(it.total_cents));
-    for (const op of it.options || []) d.wrap(`+ ${op.option_name}`, "  ");
-    if (it.notes) d.wrap(`obs: ${it.notes}`, "  ");
-  }
+  const itens = order.items || [];
+  d.raw(BOLD_ON).text("ITENS").nl().raw(BOLD_OFF);
+  itens.forEach((it, i) => {
+    if (i) d.sep();
+    d.item(`${it.qty}x ${it.product_name}`, brl(it.total_cents));
+    for (const op of it.options || []) d.wrap(`+ ${op.option_name}`, "   ");
+    if (it.notes) d.wrap(`obs: ${it.notes}`, "   ");
+  });
   d.line();
 
   if (order.subtotal_cents != null) d.lr("Subtotal", brl(order.subtotal_cents));
@@ -126,11 +190,14 @@ function buildReceipt(order, { width = 80, storeName = "", layout = "full", role
     d.raw(BOLD_ON).center("* COBRAR DO CLIENTE *").nl();
     d.raw(BIG_ON).center(brl(order.total_cents)).raw(BIG_OFF).raw(BOLD_OFF);
     const forma = POD[order.pod_method] || "forma nao informada";
-    d.center(forma);
+    d.centerWrap(forma);
     if (order.pod_method === "cash") {
-      d.center(order.change_for_cents
-        ? `Troco para ${brl(order.change_for_cents)} (levar ${brl(Math.max(0, order.change_for_cents - order.total_cents))})`
-        : "Nao precisa de troco");
+      if (order.change_for_cents) {
+        d.centerWrap(`Troco para ${brl(order.change_for_cents)}`);
+        d.raw(BOLD_ON).centerWrap(`LEVAR ${brl(Math.max(0, order.change_for_cents - order.total_cents))}`).raw(BOLD_OFF);
+      } else {
+        d.centerWrap("Nao precisa de troco");
+      }
     }
   }
   d.nl();
@@ -155,21 +222,22 @@ function buildKitchenReceipt(order, { width = 80, roleLabel = "", darkness = "da
 
   const takeout = order.channel === "ONLINE_PICKUP";
   d.raw(BOLD_ON).text(takeout ? "RETIRADA NA LOJA" : "ENTREGA").nl().raw(BOLD_OFF);
-  if (order.customer_name) d.text(order.customer_name).nl();
+  if (order.customer_name) d.wrap(order.customer_name);
   d.line();
 
-  // com fonte dupla (BIG) cabem METADE das colunas — quebra na metade da largura
+  // com fonte dupla (BIG) cabem METADE das colunas — e a quebra e por PALAVRA, senao
+  // "Combo Ryo (11 Pecas...)" saia partido no meio da palavra, ilegivel de longe
   const half = Math.max(10, Math.floor(cols(width) / 2));
-  for (const it of order.items || []) {
-    let line = ascii(`${it.qty}x ${it.product_name}`);
+  const itens = order.items || [];
+  itens.forEach((it, i) => {
+    if (i) d.sep();
     d.raw(BOLD_ON).raw(BIG_ON);
-    while (line.length > half) { d.text(line.slice(0, half)).nl(); line = line.slice(half); }
-    if (line) d.text(line).nl();
+    for (const l of wordWrap(ascii(`${it.qty}x ${it.product_name}`), half)) d.text(l).nl();
     d.raw(BIG_OFF).raw(BOLD_OFF);
-    for (const op of it.options || []) d.wrap(`+ ${op.option_name}`, "  ");
-    if (it.notes) d.raw(BOLD_ON).wrap(`OBS: ${it.notes}`, "  ").raw(BOLD_OFF);
-    d.nl();
-  }
+    for (const op of it.options || []) d.wrap(`+ ${op.option_name}`, "   ");
+    if (it.notes) d.raw(BOLD_ON).wrap(`OBS: ${it.notes}`, "   ").raw(BOLD_OFF);
+  });
+  d.nl();
 
   if (order.notes) { d.line(); d.raw(BOLD_ON).wrap(`OBSERVACAO: ${order.notes}`).raw(BOLD_OFF); }
   d.nl(1).center("gestou. cardapio").nl(2);
@@ -193,11 +261,16 @@ function buildReceiptHtml(order, { width = 80, storeName = "", offsetMm = 0, lay
   const items = (order.items || []).map((it) => {
     const opts = (it.options || []).map((o) => `<div class="opt">+ ${esc(o.option_name)}</div>`).join("");
     const notes = it.notes ? `<div class="opt">obs: ${esc(it.notes)}</div>` : "";
-    return `<div class="row"><span>${it.qty}x ${esc(it.product_name)}</span><span>${brl(it.total_cents)}</span></div>${opts}${notes}`;
+    return `<div class="it"><div class="it-top"><span class="it-name">${it.qty}x ${esc(it.product_name)}</span>`
+      + `<span class="it-price">${brl(it.total_cents)}</span></div>${opts}${notes}</div>`;
   }).join("");
 
+  const a = order.address || {};
   const addr = (!takeout && order.address)
-    ? `<div class="line"></div><div>${esc(order.address.street || "")}, ${esc(order.address.number || "")}${order.address.complement ? " - " + esc(order.address.complement) : ""}</div>${order.address.neighborhood ? `<div>${esc(order.address.neighborhood)}</div>` : ""}${order.address.reference ? `<div>Ref: ${esc(order.address.reference)}</div>` : ""}`
+    ? `<div class="line"></div><div class="addr">${esc(a.street || "")}, ${esc(a.number || "")}</div>`
+      + (a.complement ? `<div class="addr">Compl.: ${esc(a.complement)}</div>` : "")
+      + (a.neighborhood ? `<div class="addr">${esc(a.neighborhood)}</div>` : "")
+      + (a.reference ? `<div>Ref: ${esc(a.reference)}</div>` : "")
     : "";
 
   const totalRow = (lbl, v, cls = "") => `<div class="tot ${cls}"><span>${lbl}</span><span>${v}</span></div>`;
@@ -210,7 +283,7 @@ function buildReceiptHtml(order, { width = 80, storeName = "", offsetMm = 0, lay
 
   const trocoTxt = order.pod_method !== "cash" ? ""
     : order.change_for_cents
-      ? `Troco para ${brl(order.change_for_cents)} (levar ${brl(Math.max(0, order.change_for_cents - order.total_cents))})`
+      ? `Troco para ${brl(order.change_for_cents)}<div class="b">LEVAR ${brl(Math.max(0, order.change_for_cents - order.total_cents))}</div>`
       : "Nao precisa de troco";
   const pay = order.payment_status === "PAID"
     ? '<div class="c b">* JA PAGO - NAO COBRAR *</div><div class="c">pago online no cardapio</div>'
@@ -224,24 +297,41 @@ function buildReceiptHtml(order, { width = 80, storeName = "", offsetMm = 0, lay
     html, body { width: ${mm}mm; margin: 0; padding: 0; }
     /* o cinza do modo grafico vem do ANTIALIAS: as bordas suavizadas viram pontos
        esparsos na termica. Sem suavizado e com peso maior, o preto fecha. */
-    body { margin-left: ${off}mm; padding: 1mm 1mm 4mm; font-family: 'Courier New', monospace; font-size: 12px;
-      line-height: 1.35; color: #000; font-weight: 700;
+    body { margin-left: ${off}mm; padding: 1mm 1mm 4mm; font-family: 'Courier New', monospace; font-size: 13px;
+      line-height: 1.4; color: #000; font-weight: 700;
       -webkit-font-smoothing: none; font-smooth: never; text-rendering: geometricPrecision; }
-    .c { text-align: center; } .b { font-weight: bold; } .big { font-size: 17px; font-weight: bold; }
+    .c { text-align: center; } .b { font-weight: bold; } .big { font-size: 18px; font-weight: bold; }
     .line { border-top: 1px dashed #000; margin: 5px 0; }
-    .row, .tot { display: flex; justify-content: space-between; gap: 6px; }
-    .opt { padding-left: 10px; font-size: 11px; }
+    .sec { font-weight: bold; margin: 2px 0 4px; letter-spacing: 1px; }
+    /* quem recebe e onde entregar: o entregador confere isso na porta, entao nao pode
+       sair no mesmo peso do resto */
+    .who { font-size: 15px; font-weight: 800; }
+    .addr { font-size: 14px; font-weight: 800; line-height: 1.3; }
+    .tot { display: flex; justify-content: space-between; gap: 6px; }
+    /* ITEM: o nome e o que o operador procura primeiro, entao vem maior que o resto.
+       O preco NAO pode encolher (flex-shrink 0 + nowrap) — sem isso ele quebrava no
+       meio e saia "R$" numa linha e "26,90" na outra. */
+    .it { padding: 6px 0; }
+    .it + .it { border-top: 1px dashed #777; }
+    .it-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+    .it-name { font-size: 16px; font-weight: 800; line-height: 1.25; }
+    .it-price { flex: 0 0 auto; white-space: nowrap; font-weight: 800; }
+    /* papel estreito: o preco ao lado do nome espremia o nome em 3 linhas. Aqui ele
+       desce e fica alinhado a direita — o mesmo que a via ESC/POS ja faz em 58mm. */
+    ${mm <= 48 ? ".it-top { flex-wrap: wrap; } .it-name { flex: 1 1 100%; } .it-price { margin-left: auto; }" : ""}
+    .opt { padding-left: 12px; font-size: 12px; margin-top: 2px; }
     .foot { text-align: center; margin-top: 8px; font-size: 11px; }
   </style></head><body>
     <div class="c big">${esc(storeName || order.store_name || "Pedido")}</div>
     <div class="c b">PEDIDO ${esc(order.code || "")}</div>
     ${dt ? `<div class="c">${esc(dt)}</div>` : ""}
     <div class="line"></div>
-    <div class="b">${takeout ? "RETIRADA NA LOJA" : "ENTREGA"}</div>
-    ${order.customer_name ? `<div>${esc(order.customer_name)}</div>` : ""}
-    ${order.customer_phone ? `<div>${esc(order.customer_phone)}</div>` : ""}
+    <div class="sec">${takeout ? "RETIRADA NA LOJA" : "ENTREGA"}</div>
+    ${order.customer_name ? `<div class="who">${esc(order.customer_name)}</div>` : ""}
+    ${order.customer_phone ? `<div class="who">${esc(order.customer_phone)}</div>` : ""}
     ${addr}
     <div class="line"></div>
+    <div class="sec">ITENS</div>
     ${items}
     <div class="line"></div>
     ${totals}
@@ -265,7 +355,7 @@ function buildKitchenReceiptHtml(order, { width = 80, offsetMm = 0, roleLabel = 
   const items = (order.items || []).map((it) => {
     const opts = (it.options || []).map((o) => `<div class="opt">+ ${esc(o.option_name)}</div>`).join("");
     const notes = it.notes ? `<div class="opt b">OBS: ${esc(it.notes)}</div>` : "";
-    return `<div class="item">${it.qty}x ${esc(it.product_name)}</div>${opts}${notes}`;
+    return `<div class="it"><div class="item">${it.qty}x ${esc(it.product_name)}</div>${opts}${notes}</div>`;
   }).join("");
 
   return `<!doctype html><html><head><meta charset="utf-8"><style>
@@ -279,8 +369,10 @@ function buildKitchenReceiptHtml(order, { width = 80, offsetMm = 0, roleLabel = 
       -webkit-font-smoothing: none; font-smooth: never; text-rendering: geometricPrecision; }
     .c { text-align: center; } .b { font-weight: bold; } .big { font-size: 17px; font-weight: bold; }
     .line { border-top: 1px dashed #000; margin: 5px 0; }
-    .item { font-size: 16px; font-weight: bold; margin-top: 4px; }
-    .opt { padding-left: 10px; font-size: 12px; }
+    .it { padding: 7px 0; }
+    .it + .it { border-top: 1px dashed #777; }
+    .item { font-size: 19px; font-weight: 800; line-height: 1.25; }
+    .opt { padding-left: 12px; font-size: 13px; margin-top: 2px; }
     .foot { text-align: center; margin-top: 8px; font-size: 11px; }
   </style></head><body>
     <div class="c big">${esc(roleLabel || "COZINHA")}</div>
